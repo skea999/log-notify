@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file (Keep a Changelo
 
 ## [0.2.1] — 2026-12-01
 
+### Release
+
+- Tag `v0.2.1` published: static musl tarball + sha256 and Nix flake source + sha256.
+- Tag CI `46533160512` green: verify, release, and Nix jobs.
+- `nix/binary.nix` pinned on main by commit `17472b7`.
+
 ### Added
 
 - User-session service files for systemd, dinit, and OpenRC under `packaging/`, with install and enable instructions.

@@ -48,6 +48,7 @@ None.
 - User-session service files for systemd, dinit, and OpenRC under `packaging/`.
 - Release tarball includes `packaging/`; static gate checks the OpenRC script.
 - Dedicated group and per-file ACL guidance for log read access.
+- `v0.2.1` released 2026-12-01; tag CI `46533160512` green; flake pinned by `17472b7`.
 
 ## Out of scope
 
