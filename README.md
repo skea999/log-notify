@@ -242,9 +242,10 @@ The ID resets after a delivery failure or when the source is removed.
   drained on the next loop without waiting for another inotify event.
 - **Truncation marker.** A capped line appends `[truncated]` to the notification
   body, so a clipped excerpt is not mistaken for the full line.
-- **Rotation.** If the file shrinks below the last offset (copytruncate), reset
-  the offset to 0 and read the new content. If the inode changes, reopen the path
-  from its current end.
+- **Rotation.** Log rotation is external. Use `logrotate` or the service manager;
+  `log-notify` never rotates, truncates, or deletes monitored logs. It detects
+  copytruncate (shrink) and inode replacement and continues from the correct
+  position.
 - **Cooldown per source.** After a notification, suppress further matches from
   that source for its configured window. Default is `60` seconds in the shipped
   config; the schema default is `0`.
@@ -256,7 +257,8 @@ The ID resets after a delivery failure or when the source is removed.
   service or exhausted retries drops the event and logs it. Tailing never waits
   for D-Bus.
 - **Dropped events.** Written to `general.dropped_log`, default
-  `/var/log/log-notify.log`, one line each. If the file is not writable, the
+  `/var/log/log-notify.log`, one line each. The daemon does not rotate it;
+  configure external `logrotate` for retention. If the file is not writable, the
   daemon warns once and uses stderr.
 - **No replay or persistence.** No cursor files, no unread counters, no durable
   spool. Pending in-memory events are lost on restart. The logs themselves are
@@ -271,6 +273,29 @@ The ID resets after a delivery failure or when the source is removed.
   lines. Dropped events also go to the dropped-event log. Do not rely on process
   exit codes for outcome signaling; service managers may swallow them.
 
+## Log rotation
+
+Log rotation is not the application's job. Use `logrotate`, the service manager,
+or the tool that owns the log file.
+
+- Monitored logs: `log-notify` handles copytruncate and inode replacement after
+  the external rotation. It does not rename, truncate, compress, or delete them.
+- Dropped-event log: `log-notify` only appends. Configure a separate `logrotate`
+  rule for `/var/log/log-notify.log`.
+
+Example:
+
+```text
+/var/log/log-notify.log {
+    weekly
+    rotate 4
+    compress
+    missingok
+    notifempty
+    copytruncate
+}
+```
+
 ## Compatibility
 
 `log-notify` works with any freedesktop notification daemon. It does not depend
@@ -280,6 +305,8 @@ on a specific desktop environment, notification theme, or compositor.
 
 - No notification replay or persistence.
 - No durable spool; the queue is in memory and bounded.
+- No log rotation, compression, or deletion. That belongs to `logrotate` or the
+  service manager.
 - No GUI.
 - No log storage or indexing.
 - No filtering beyond per-line regex.
@@ -299,7 +326,7 @@ src/main.rs        CLI parsing and exit code
 src/runtime.rs     startup, config state, reload, dispatch, worker lifecycle
 src/config.rs      TOML parse and validation, regex compilation
 src/tail.rs        inotify tailer: offsets, partial lines, shrink reset
-src/notify.rs      queue, notifier worker, dropped log, zbus backend
+src/notify/        queue, notifier worker, dropped log, zbus backend
 src/cooldown.rs    per-source rate limiting
 tests/             smoke, pattern, tail, cooldown, config tests
 config/            shipped default config

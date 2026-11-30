@@ -82,6 +82,8 @@ point, not a hard dependency.
 
 - Notification replay, persistence, unread counters, cursor files.
 - Durable spool; the queue is in-memory and bounded.
+- Log rotation, compression, or deletion. `logrotate` or the service manager owns
+  this for monitored logs and the dropped-event log.
 - GUI or configuration editor.
 - Log storage, indexing, search, or central collection.
 - Filtering beyond per-line regex.

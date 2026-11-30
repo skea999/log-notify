@@ -1,0 +1,75 @@
+//! Notification types and traits.
+
+use thiserror::Error;
+
+use crate::config::Urgency;
+
+/// One notification to deliver.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotificationEvent {
+    /// Source index.
+    pub source: usize,
+    /// Source log path.
+    pub source_path: std::path::PathBuf,
+    /// Notification title.
+    pub summary: String,
+    /// Notification body.
+    pub body: String,
+    /// Notification urgency.
+    pub urgency: Urgency,
+}
+
+/// Why an event was dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DropReason {
+    /// The per-source queue was full.
+    QueueFull,
+    /// No notification service is available.
+    NoService,
+    /// Retries were exhausted.
+    NotifyFailed,
+    /// The daemon stopped before delivery.
+    Shutdown,
+}
+
+impl DropReason {
+    /// Stable reason string for the dropped-event log.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::QueueFull => "queue_full",
+            Self::NoService => "no_service",
+            Self::NotifyFailed => "notify_failed",
+            Self::Shutdown => "shutdown",
+        }
+    }
+}
+
+/// One dropped notification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DroppedEvent {
+    /// The event that was dropped.
+    pub event: NotificationEvent,
+    /// Drop reason.
+    pub reason: DropReason,
+    /// Optional backend detail.
+    pub detail: Option<String>,
+}
+
+/// Notification backend failure.
+#[derive(Debug, Error)]
+pub enum NotifyError {
+    /// The notification service is not available; do not retry.
+    #[error("notification service unavailable: {0}")]
+    NoService(String),
+    /// A transient failure; retry with backoff.
+    #[error("notification failed: {0}")]
+    Transient(String),
+}
+
+/// Deliver one notification. Returns the notification ID assigned by the
+/// service.
+pub trait Notifier: Send {
+    /// Send the event, replacing `replaces_id` when non-zero.
+    fn notify(&mut self, event: &NotificationEvent, replaces_id: u32) -> Result<u32, NotifyError>;
+}

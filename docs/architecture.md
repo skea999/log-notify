@@ -68,7 +68,7 @@ There is no async runtime, no database, and no network listener.
 | `runtime.rs` | Startup order, config state, reload, dispatch, worker lifecycle | Parse TOML, tail files, call D-Bus |
 | `config.rs` | TOML deserialization, schema validation, regex compilation, template validation, queue capacity validation, precise errors | Watch files |
 | `tail.rs` | Open sources at EOF, inotify watches, read complete lines, partial buffers, line cap, offset and inode tracking, rotation recovery | Match patterns or notify |
-| `notify.rs` | Bounded queue, notifier worker, retry/backoff, zbus 6.6 backend, dry-run writer, dropped-event log | Read logs or decide cooldown |
+| `notify/` | Bounded queue, notifier worker, retry/backoff, zbus 6.6 backend, dry-run writer, dropped-event log | Read logs or decide cooldown |
 | `cooldown.rs` | Per-source monotonic suppression windows | Send notifications |
 
 The notifier is a trait so tests can use a fake without D-Bus. `--dry-run` is a
@@ -235,8 +235,8 @@ Per-source, monotonic clock, no persistence.
   one line.
 - If the file cannot be opened or written, warn once on stderr and use stderr.
   A failed diagnostic write never stops tailing.
-- No internal rotation. Use external `logrotate` with copytruncate, or restart
-  the daemon after rotation. Reopening on SIGHUP is a v0.2 candidate.
+- Rotation is external, not the application's job. Use `logrotate` with
+  copytruncate, or a tool-owned rotation policy. The daemon only appends.
 
 ## 9. Failure modes and decisions
 
@@ -310,6 +310,7 @@ tests deterministic. CI runs `cargo fmt --check`, `cargo clippy -- -D warnings`,
 ## 13. Future work
 
 - v0.2 (done): SIGHUP reload with validation; per-source `replaces_id` reuse.
-- v0.2 pending: reopen the dropped log after external rotation; packaging polish.
+- v0.2 pending: packaging polish.
 - Downstream: FeralOS aports package and user dinit unit.
-- Not planned: durable spool or replay.
+- Not planned: durable spool, replay, or log rotation. Rotation belongs to
+  `logrotate` or the service manager.

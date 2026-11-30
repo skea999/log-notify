@@ -8,6 +8,8 @@ All notable changes to this project are documented in this file (Keep a Changelo
 
 - Review hardening: extracted daemon orchestration into `Runtime`, trimmed Cargo features, bounded per-cycle reads, added truncate/refill fingerprinting, drained old inodes on replacement, rejected duplicate source paths and dropped-log collisions, capped line size, kept queue I/O outside its mutex, added cancellation-aware shutdown, preserved workers across compatible reloads, and made `--once` report delivery failure.
 - Critical notifications bypass `replaces_id` so they do not overwrite earlier critical alerts.
+- Notify split into `types`, `dropped`, `queue`, `worker`, `backend`, and `util` modules.
+- Log rotation is explicitly external: `logrotate` or the service manager owns retention for monitored logs and the dropped-event log.
 
 ### Tests
 

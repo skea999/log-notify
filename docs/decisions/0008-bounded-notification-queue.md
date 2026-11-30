@@ -64,5 +64,7 @@ We will use a dedicated notifier worker and a bounded in-memory queue.
 - `/var/log/log-notify.log` may not be writable by a user-session service. The
   stderr fallback keeps the daemon running; the service unit should grant write
   access or set a writable path.
+- The daemon does not rotate or truncate the dropped-event log. `logrotate` or
+  the service manager owns retention for both monitored logs and this file.
 - Retrying after an uncertain reply can duplicate a notification. This is
   accepted: duplicate is better than silent loss.

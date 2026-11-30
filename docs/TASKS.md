@@ -41,8 +41,12 @@ See [`tasks/v0.2.md`](../tasks/v0.2.md). SIGHUP reload and per-source
 
 ## Backlog
 
-- Reopen the dropped log after external rotation (v0.2 pending)
 - Packaging and user service integration (downstream, FeralOS repositories)
+
+## Out of scope
+
+- Log rotation, compression, or deletion. `logrotate` or the service manager owns
+  this for both monitored logs and the dropped-event log.
 
 ## Known Issues
 

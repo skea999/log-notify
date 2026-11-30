@@ -56,7 +56,8 @@
     "CI nix job lints/evaluates on PR/main; on tags it verifies the release tarball, pins the flake, and attaches the flake source.",
     "SIGHUP reload uses a reload pipe in the existing poll set; invalid config keeps the old one; offsets preserved for unchanged sources.",
     "Per-source replaces_id stored in the worker; resets on transient failure or source removal.",
-    "Notifier trait now takes replaces_id and returns the assigned notification ID."
+    "Notifier trait now takes replaces_id and returns the assigned notification ID.",
+    "Log rotation is external: logrotate or the service manager owns it for monitored logs and the dropped-event log. The daemon only appends and reacts to copytruncate/inode changes."
   ],
   "risks": [
     "Watcher warnings are not yet printed by a CLI; T10 must consume them.",
@@ -67,7 +68,6 @@
   ],
   "next_actions": [
     "Commit/push review fixes and confirm CI.",
-    "Ask whether to tag v0.2.1 or keep fixes unreleased.",
-    "Optional: split notify module and add dropped-log rotation."
+    "Ask whether to tag v0.2.1 or keep fixes unreleased."
   ]
 }

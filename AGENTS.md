@@ -20,7 +20,7 @@ src/main.rs          CLI parsing and exit code
 src/runtime.rs       startup, config state, reload, dispatch, worker lifecycle
 src/config.rs        TOML parse and validation, regex compilation
 src/tail.rs          inotify tailer: offsets, partial lines, shrink reset
-src/notify.rs        notification queue, worker, dropped log, zbus backend
+src/notify/          notification queue, worker, dropped log, zbus backend
 src/cooldown.rs      per-source rate limiting
 tests/               smoke, pattern, tail, cooldown, config tests
 config/              shipped default config
@@ -106,5 +106,6 @@ write host `/tmp` or outside the workspace. `artifacts/` is gitignored; only
   change queue capacity or dropped-log defaults; change shipped default
   patterns; change config schema; change CI or release configuration.
 - **Never:** add native tool hooks; add notification replay or persistence;
-  write to monitored logs; guess log patterns without real output; commit
-  secrets; make config errors silent; let a D-Bus call block tailing.
+  rotate, truncate, compress, or delete logs (logrotate owns that); write to
+  monitored logs; guess log patterns without real output; commit secrets; make
+  config errors silent; let a D-Bus call block tailing.

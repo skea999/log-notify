@@ -20,7 +20,7 @@ the internals while `main.rs` stays thin. Use Rust edition 2024 and the direct
 - [x] Rust edition 2024 is set in `Cargo.toml`.
 - [x] The `inotify` 0.11.x choice is recorded in the plan and ADRs.
 - [x] `src/main.rs`, `src/lib.rs`, `src/config.rs`, `src/tail.rs`,
-      `src/notify.rs`, and `src/cooldown.rs` exist with documented public stubs.
+      `src/notify/`, and `src/cooldown.rs` exist with documented public stubs.
 - [x] `cargo build` succeeds without warnings.
 
 **Verification:**
@@ -31,7 +31,7 @@ the internals while `main.rs` stays thin. Use Rust edition 2024 and the direct
 **Dependencies:** None.
 
 **Files likely touched:** `Cargo.toml`, `rust-toolchain.toml`, `src/main.rs`,
-`src/lib.rs`, `src/config.rs`, `src/tail.rs`, `src/notify.rs`,
+`src/lib.rs`, `src/config.rs`, `src/tail.rs`, `src/notify/`,
 `src/cooldown.rs`, `tasks/plan.md`.
 
 **Estimated scope:** Medium (5-8 files).
@@ -277,7 +277,7 @@ never call D-Bus. `replaces_id` is 0 in v0.1.
 
 **Dependencies:** Task 4, Task 8, Task 1.
 
-**Files likely touched:** `src/notify.rs`, `src/lib.rs`, `tests/notify.rs`,
+**Files likely touched:** `src/notify/`, `src/lib.rs`, `tests/notify.rs`,
 `tests/queue.rs`, `Cargo.toml`.
 
 **Estimated scope:** Medium (5 files).
