@@ -4,13 +4,15 @@
 //! starts at end of file. File events and rotation attach in later tasks.
 
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
-use std::os::unix::fs::MetadataExt;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
 const READ_BUFFER_BYTES: usize = 8192;
+/// Maximum bytes read from one source per `wait` cycle.
+pub const READ_BUDGET_BYTES: usize = 1_048_576;
 
 /// One complete log line.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,7 +33,7 @@ pub enum TailError {
         path: PathBuf,
         /// Underlying I/O error.
         #[source]
-        source: std::io::Error,
+        source: io::Error,
     },
     /// The source could not be read.
     #[error("cannot read {path}: {source}")]
@@ -40,7 +42,7 @@ pub enum TailError {
         path: PathBuf,
         /// Underlying I/O error.
         #[source]
-        source: std::io::Error,
+        source: io::Error,
     },
     /// The configured line cap is invalid.
     #[error("line cap must be greater than 0")]
@@ -50,16 +52,13 @@ pub enum TailError {
     Inotify {
         /// Underlying I/O error.
         #[source]
-        source: std::io::Error,
+        source: io::Error,
     },
-    /// A directory watch could not be added.
-    #[error("cannot watch {path}: {source}")]
-    Watch {
-        /// Watched directory.
+    /// A configured source could not be opened or watched.
+    #[error("cannot watch any ancestor of {path}")]
+    CannotWatch {
+        /// Source path.
         path: PathBuf,
-        /// Underlying I/O error.
-        #[source]
-        source: std::io::Error,
     },
 }
 
@@ -72,6 +71,8 @@ pub struct Tailer {
     ino: u64,
     offset: u64,
     line_cap: usize,
+    fingerprint: u64,
+    fingerprint_len: usize,
     partial: Vec<u8>,
     discarding: bool,
 }
@@ -98,6 +99,12 @@ impl Tailer {
                 path: path_buf.clone(),
                 source,
             })?;
+        let fingerprint_len = usize::try_from(offset.min(256)).unwrap_or(256);
+        let fingerprint =
+            file_fingerprint(&file, fingerprint_len).map_err(|source| TailError::Open {
+                path: path_buf.clone(),
+                source,
+            })?;
 
         Ok(Self {
             path: path_buf,
@@ -106,15 +113,11 @@ impl Tailer {
             ino: metadata.ino(),
             offset,
             line_cap,
+            fingerprint,
+            fingerprint_len,
             partial: Vec::new(),
             discarding: false,
         })
-    }
-
-    /// Source path.
-    #[must_use]
-    pub fn path(&self) -> &Path {
-        &self.path
     }
 
     /// Current byte offset (next unread byte).
@@ -135,14 +138,39 @@ impl Tailer {
         self.ino
     }
 
+    /// Hash of the first bytes of the open file, for copytruncate detection.
+    #[must_use]
+    pub fn fingerprint(&self) -> u64 {
+        self.fingerprint
+    }
+
+    /// Recompute the fingerprint from the current file content.
+    pub fn current_fingerprint(&self) -> Result<u64, TailError> {
+        file_fingerprint(&self.file, self.fingerprint_len).map_err(|source| TailError::Read {
+            path: self.path.clone(),
+            source,
+        })
+    }
+
     /// Read all bytes currently available and return complete lines.
     ///
     /// A trailing partial line is buffered until its newline arrives. Lines
     /// longer than the cap keep the capped prefix and discard the rest until
     /// the newline; the resulting line is marked truncated.
     pub fn read_new_lines(&mut self) -> Result<Vec<Line>, TailError> {
+        self.read_new_lines_budget(usize::MAX)
+            .map(|(lines, _more)| lines)
+    }
+
+    /// Read up to `budget` bytes. The boolean is true when more bytes remain.
+    pub fn read_new_lines_budget(&mut self, budget: usize) -> Result<(Vec<Line>, bool), TailError> {
         let mut buffer = [0_u8; READ_BUFFER_BYTES];
         let mut lines = Vec::new();
+        let mut total = 0;
+
+        if budget == 0 {
+            return Ok((lines, true));
+        }
 
         loop {
             let read = self
@@ -153,15 +181,17 @@ impl Tailer {
                     source,
                 })?;
             if read == 0 {
-                break;
+                return Ok((lines, false));
             }
+            total += read;
             self.offset += read as u64;
             for &byte in buffer.iter().take(read) {
                 self.feed(byte, &mut lines);
             }
+            if total >= budget {
+                return Ok((lines, true));
+            }
         }
-
-        Ok(lines)
     }
 
     /// Reset to the start of the file after a shrink (copytruncate).
@@ -175,6 +205,18 @@ impl Tailer {
         self.offset = 0;
         self.partial.clear();
         self.discarding = false;
+        let size = self.file.metadata().map_err(|source| TailError::Read {
+            path: self.path.clone(),
+            source,
+        })?;
+        self.fingerprint_len = usize::try_from(size.len().min(256)).unwrap_or(256);
+        self.fingerprint =
+            file_fingerprint(&self.file, self.fingerprint_len).map_err(|source| {
+                TailError::Read {
+                    path: self.path.clone(),
+                    source,
+                }
+            })?;
         Ok(())
     }
 
@@ -211,4 +253,15 @@ impl Tailer {
             self.discarding = true;
         }
     }
+}
+
+fn file_fingerprint(file: &File, fingerprint_len: usize) -> io::Result<u64> {
+    let mut buffer = [0_u8; 256];
+    let read = file.read_at(&mut buffer, 0)?;
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for &byte in buffer.iter().take(fingerprint_len.min(read)) {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    Ok(hash)
 }

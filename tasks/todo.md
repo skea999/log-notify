@@ -247,7 +247,7 @@ Use an injectable clock so tests do not sleep.
 ### Task 9: Bounded queue, notifier worker, zbus backend, dropped log
 
 **Description:** Implement the notification pipeline: a bounded per-source queue,
-a dedicated worker thread, the zbus 6.5 backend driven by `zbus::block_on`, a 5 s
+a dedicated worker thread, the zbus 6.6 backend driven by `zbus::block_on`, a 5 s
 method timeout, bounded retries, and the dropped-event log. The main loop must
 never call D-Bus. `replaces_id` is 0 in v0.1.
 
@@ -256,7 +256,7 @@ never call D-Bus. `replaces_id` is 0 in v0.1.
 - [x] Overflow drops the oldest event of that source and logs it with reason
       `queue_full`.
 - [x] The main loop enqueues and never blocks on D-Bus.
-- [x] The worker calls `org.freedesktop.Notifications.Notify` through zbus 6.5
+- [x] The worker calls `org.freedesktop.Notifications.Notify` through zbus 6.6
       with the documented arguments and urgency hint.
 - [x] `low`/`normal` use `expire_timeout = -1`; `critical` uses `0`.
 - [x] The zbus connection uses a 5 second method timeout.

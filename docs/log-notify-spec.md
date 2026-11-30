@@ -13,7 +13,7 @@
 
 **v0.1 refinements (2026-11-26, see `docs/decisions/0008-bounded-notification-queue.md`)**:
 
-- zbus 6.5 async API driven by `zbus::block_on` in a dedicated notifier worker.
+- zbus 6.6 async API driven by `zbus::block_on` in a dedicated notifier worker.
 - Bounded in-memory per-source notification queue: default 10, maximum 100.
 - Transient D-Bus failures retry 3 times with 1/2/4 s backoff and a 5 s method timeout.
 - Undeliverable and overflow events are written to a dropped-event log, default

@@ -33,10 +33,14 @@ one event and exits.
 
 ## Consequences
 
-- At most one visible notification window per source.
+- At most one visible notification window per source for low/normal events.
+- Critical events bypass replacement, so a second critical alert does not
+  overwrite the first.
 - The newest event replaces the previous content for that source; the log remains
   the full record.
 - A service restart or connection loss can invalidate IDs; the worker resets to
   `0` on transient failure.
+- Reload keeps the worker and its replacement map when source paths, capacities,
+  and dropped-log path are unchanged.
 - The `Notifier` trait returns the ID, so fake notifiers can test reuse without
   D-Bus.

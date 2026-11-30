@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented in this file (Keep a Changelog format, newest first). Policy: `.opencode/rules/workflow.md`.
 
+## [Unreleased] — 2026-11-30
+
+### Changed
+
+- Review hardening: extracted daemon orchestration into `Runtime`, trimmed Cargo features, bounded per-cycle reads, added truncate/refill fingerprinting, drained old inodes on replacement, rejected duplicate source paths and dropped-log collisions, capped line size, kept queue I/O outside its mutex, added cancellation-aware shutdown, preserved workers across compatible reloads, and made `--once` report delivery failure.
+- Critical notifications bypass `replaces_id` so they do not overwrite earlier critical alerts.
+
+### Tests
+
+- Added duplicate path, dropped-log collision, line-cap maximum, read-budget, truncate/refill, old-inode drain, queue-stop, and replacement-ID tests.
+
 ## [0.2.0] — 2026-11-30
 
 ### Release

@@ -1,0 +1,316 @@
+//! Daemon runtime: config state, watcher, queue/worker, and reload.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::thread;
+use std::time::Instant;
+
+use signal_hook::consts::signal::{SIGHUP, SIGINT, SIGTERM};
+use signal_hook::iterator::Signals;
+
+use crate::config::{self, Config};
+use crate::cooldown::CooldownSet;
+use crate::lock::Lock;
+use crate::notify::{
+    self, DroppedLog, DryRunNotifier, EventQueue, NotificationEvent, Notifier, SystemSleep, Worker,
+    ZbusNotifier,
+};
+use crate::watch::{TailedLine, Wake, Watcher};
+
+/// Runtime flags derived from the CLI.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RuntimeOptions {
+    /// Print matches instead of notifying.
+    pub dry_run: bool,
+    /// Exit after the first processed match.
+    pub once: bool,
+    /// Add tail-debug lines.
+    pub verbose: bool,
+}
+
+/// Owns the daemon state for one process lifetime.
+#[derive(Debug)]
+pub struct Runtime {
+    config_path: Option<PathBuf>,
+    options: RuntimeOptions,
+    config: Config,
+    active: Vec<usize>,
+    paths: Vec<PathBuf>,
+    watcher: Watcher,
+    dropped: Arc<DroppedLog>,
+    cooldowns: CooldownSet,
+    server: Option<Server>,
+    dry_run: DryRunNotifier,
+    zbus: ZbusNotifier,
+    _lock: Lock,
+}
+
+#[derive(Debug)]
+struct Server {
+    queue: Arc<EventQueue>,
+    worker: Worker,
+}
+
+impl Runtime {
+    /// Load config, acquire the lock, and build the watcher and worker.
+    pub fn new(
+        config_path: Option<PathBuf>,
+        options: RuntimeOptions,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let config = config::load_from(config_path.as_deref())?;
+        let active = active_indices(&config);
+        if active.is_empty() {
+            return Err("no enabled [[source]] entries".into());
+        }
+        let paths = source_paths(&config, &active);
+        let lock = Lock::acquire_default()?;
+        let watcher = Watcher::new(&paths, config.general.line_cap_bytes)?;
+        install_signal_handlers(&watcher)?;
+        let dropped = Arc::new(DroppedLog::open(&config.general.dropped_log));
+        let cooldowns = CooldownSet::new(cooldown_secs(&config, &active));
+        let server = start_server(options, &config, &active, &dropped);
+
+        Ok(Self {
+            config_path,
+            options,
+            config,
+            active,
+            paths,
+            watcher,
+            dropped,
+            cooldowns,
+            server,
+            dry_run: DryRunNotifier,
+            zbus: ZbusNotifier::default(),
+            _lock: lock,
+        })
+    }
+
+    /// Run until shutdown or `--once` completion.
+    pub fn run(mut self) -> Result<(), Box<dyn std::error::Error>> {
+        loop {
+            self.print_warnings();
+            let wake = self.watcher.wait()?;
+            self.print_warnings();
+
+            match wake {
+                Wake::Shutdown => break,
+                Wake::Idle => {}
+                Wake::Reload => self.reload(),
+                Wake::Lines(lines) => {
+                    if self.process_lines(lines)? {
+                        break;
+                    }
+                }
+            }
+        }
+        self.stop_server();
+        Ok(())
+    }
+
+    fn process_lines(
+        &mut self,
+        lines: Vec<TailedLine>,
+    ) -> Result<bool, Box<dyn std::error::Error>> {
+        let stopped = AtomicBool::new(false);
+        for tailed in lines {
+            let Some(event) = self.matched_event(&tailed) else {
+                continue;
+            };
+            log_event(&event);
+
+            if self.options.dry_run {
+                if let Err(error) = self.dry_run.notify(&event, 0) {
+                    eprintln!("log-notify: dry-run failed: {error}");
+                }
+            } else if self.options.once {
+                let delivered = notify::deliver_event(
+                    &mut self.zbus,
+                    self.dropped.as_ref(),
+                    &SystemSleep,
+                    event,
+                    0,
+                    &stopped,
+                );
+                if delivered.is_none() {
+                    return Err("notification was not delivered".into());
+                }
+            } else if let Some(server) = self.server.as_ref() {
+                server.queue.push(event);
+            }
+
+            if self.options.once {
+                self.stop_server();
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn matched_event(&mut self, tailed: &TailedLine) -> Option<NotificationEvent> {
+        let source_index = *self.active.get(tailed.source)?;
+        let captures = {
+            let source = self.config.sources.get(source_index)?;
+            source.compiled.captures(&tailed.line.text)?
+        };
+        if !self.cooldowns.should_emit(tailed.source, Instant::now()) {
+            return None;
+        }
+        let source = self.config.sources.get(source_index)?;
+        let rendered = source.compiled.render(&tailed.line.text, &captures);
+        let mut body = rendered.body;
+        if tailed.line.truncated {
+            body.push_str(" [truncated]");
+        }
+        Some(NotificationEvent {
+            source: tailed.source,
+            source_path: source.path.clone(),
+            summary: rendered.summary,
+            body,
+            urgency: source.urgency,
+        })
+    }
+
+    fn reload(&mut self) {
+        if self.options.verbose {
+            eprintln!("log-notify: reloading config");
+        }
+        match config::load_from(self.config_path.as_deref()) {
+            Ok(new_config) => {
+                let new_active = active_indices(&new_config);
+                if new_active.is_empty() {
+                    eprintln!("log-notify: reload rejected: no enabled sources");
+                    return;
+                }
+                let new_paths = source_paths(&new_config, &new_active);
+                let same_paths = new_paths == self.paths;
+                let same_dropped =
+                    new_config.general.dropped_log == self.config.general.dropped_log;
+                let same_capacities =
+                    capacities(&new_config, &new_active) == capacities(&self.config, &self.active);
+                self.watcher
+                    .reconfigure(&new_paths, new_config.general.line_cap_bytes);
+                if same_paths {
+                    self.cooldowns
+                        .update_windows(cooldown_secs(&new_config, &new_active));
+                } else {
+                    self.cooldowns = CooldownSet::new(cooldown_secs(&new_config, &new_active));
+                }
+
+                if !(same_paths && same_dropped && same_capacities) {
+                    self.stop_server();
+                    let new_dropped = Arc::new(DroppedLog::open(&new_config.general.dropped_log));
+                    let new_server =
+                        start_server(self.options, &new_config, &new_active, &new_dropped);
+                    self.dropped = new_dropped;
+                    self.server = new_server;
+                }
+
+                self.config = new_config;
+                self.active = new_active;
+                self.paths = new_paths;
+                eprintln!("log-notify: config reloaded");
+            }
+            Err(error) => eprintln!("log-notify: reload failed: {error}"),
+        }
+    }
+
+    fn stop_server(&mut self) {
+        if let Some(mut server) = self.server.take() {
+            server.worker.stop();
+        }
+    }
+
+    fn print_warnings(&mut self) {
+        for warning in self.watcher.take_warnings() {
+            if self.options.verbose {
+                eprintln!("log-notify: tail: {warning}");
+            } else {
+                eprintln!("log-notify: {warning}");
+            }
+        }
+    }
+}
+
+fn active_indices(config: &Config) -> Vec<usize> {
+    config
+        .sources
+        .iter()
+        .enumerate()
+        .filter(|(_, source)| source.enabled)
+        .map(|(index, _)| index)
+        .collect()
+}
+
+fn source_paths(config: &Config, active: &[usize]) -> Vec<PathBuf> {
+    active
+        .iter()
+        .filter_map(|&index| config.sources.get(index))
+        .map(|source| source.path.clone())
+        .collect()
+}
+
+fn cooldown_secs(config: &Config, active: &[usize]) -> Vec<u64> {
+    active
+        .iter()
+        .filter_map(|&index| config.sources.get(index))
+        .map(|source| source.cooldown_secs)
+        .collect()
+}
+
+fn capacities(config: &Config, active: &[usize]) -> Vec<usize> {
+    active
+        .iter()
+        .filter_map(|&index| config.sources.get(index))
+        .map(|source| source.queue_capacity)
+        .collect()
+}
+
+fn start_server(
+    options: RuntimeOptions,
+    config: &Config,
+    active: &[usize],
+    dropped: &Arc<DroppedLog>,
+) -> Option<Server> {
+    if options.dry_run || options.once {
+        return None;
+    }
+    let capacities = capacities(config, active);
+    let queue = Arc::new(EventQueue::new(capacities, Arc::clone(dropped)));
+    let worker = Worker::spawn(
+        Arc::clone(&queue),
+        Box::new(ZbusNotifier::default()),
+        Arc::clone(dropped),
+        Arc::new(SystemSleep),
+    );
+    Some(Server { queue, worker })
+}
+
+fn install_signal_handlers(watcher: &Watcher) -> Result<(), Box<dyn std::error::Error>> {
+    let mut signals = Signals::new([SIGTERM, SIGINT, SIGHUP])?;
+    let shutdown = watcher.shutdown_handle();
+    let reload = watcher.reload_handle();
+    let _signal_thread = thread::spawn(move || {
+        for signal in signals.forever() {
+            match signal {
+                SIGTERM | SIGINT => {
+                    shutdown.trigger();
+                    return;
+                }
+                SIGHUP => reload.trigger(),
+                _ => {}
+            }
+        }
+    });
+    Ok(())
+}
+
+fn log_event(event: &NotificationEvent) {
+    eprintln!(
+        "log-notify: {}: {} [{:?}]",
+        event.source_path.display(),
+        event.summary,
+        event.urgency
+    );
+}

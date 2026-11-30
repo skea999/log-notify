@@ -129,6 +129,33 @@ fn partial_line_survives_end_of_file() {
 }
 
 #[test]
+fn read_budget_returns_partial_batches() {
+    let dir = TestDir::new("tail");
+    let path = dir.file("app.log");
+    fs::write(&path, b"").expect("create file");
+    let mut tailer = Tailer::open(&path, 8192).expect("open tailer");
+
+    let mut input = String::new();
+    for index in 0..3000 {
+        input.push_str(&format!("line {index}\n"));
+    }
+    append(&path, input.as_bytes());
+
+    let mut total = 0;
+    loop {
+        let (lines, more) = tailer
+            .read_new_lines_budget(1024)
+            .expect("read budgeted lines");
+        total += lines.len();
+        if !more {
+            break;
+        }
+    }
+
+    assert_eq!(total, 3000);
+}
+
+#[test]
 fn rejects_zero_line_cap() {
     let dir = TestDir::new("tail");
     let path = dir.file("app.log");

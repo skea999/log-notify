@@ -47,7 +47,7 @@ Constraints that shape the design:
 +----------------------------------------------------------+
 |                  notifier worker thread                  |
 |                                                          |
-|  retry/backoff  ->  zbus 6.5  ->  D-Bus Notifications    |
+|  retry/backoff  ->  zbus 6.6  ->  D-Bus Notifications    |
 |       |                                                  |
 |       v                                                  |
 |  dropped-event log  (default /var/log/log-notify.log)    |
@@ -64,10 +64,11 @@ There is no async runtime, no database, and no network listener.
 
 | Module | Responsibility | Does not |
 |--------|----------------|----------|
-| `main.rs` | CLI parsing, config path resolution, startup order, lockfile, signals, main event loop wiring, exit codes | Parse TOML, read logs, call D-Bus |
+| `main.rs` | CLI parsing and exit code | Config, watcher, queue, D-Bus |
+| `runtime.rs` | Startup order, config state, reload, dispatch, worker lifecycle | Parse TOML, tail files, call D-Bus |
 | `config.rs` | TOML deserialization, schema validation, regex compilation, template validation, queue capacity validation, precise errors | Watch files |
 | `tail.rs` | Open sources at EOF, inotify watches, read complete lines, partial buffers, line cap, offset and inode tracking, rotation recovery | Match patterns or notify |
-| `notify.rs` | Bounded queue, notifier worker, retry/backoff, zbus 6.5 backend, dry-run writer, dropped-event log | Read logs or decide cooldown |
+| `notify.rs` | Bounded queue, notifier worker, retry/backoff, zbus 6.6 backend, dry-run writer, dropped-event log | Read logs or decide cooldown |
 | `cooldown.rs` | Per-source monotonic suppression windows | Send notifications |
 
 The notifier is a trait so tests can use a fake without D-Bus. `--dry-run` is a
@@ -124,7 +125,8 @@ For each inotify event:
 
 Reading:
 
-- Read into a bounded buffer.
+- Read into a bounded buffer, at most 1 MiB per cycle. Remaining data is marked
+  pending and drained on the next loop without waiting for another event.
 - Append to the source's partial-line buffer.
 - Split on `\n`; keep the trailing partial bytes.
 - If the partial buffer exceeds the line cap without a newline, keep the first
@@ -200,14 +202,15 @@ Per-source, monotonic clock, no persistence.
 
 ### Worker
 
-- Dedicated thread, one zbus 6.5 connection, `zbus::block_on` around each async
+- Dedicated thread, one zbus 6.6 connection, `zbus::block_on` around each async
   call. No async runtime in the daemon.
 - `ConnectionBuilder::method_timeout` is 5 seconds.
 - Call `org.freedesktop.Notifications.Notify` with:
   - `app_name = "log-notify"`
   - `replaces_id` is the source's previous notification ID; it updates the
-    existing window instead of stacking a new one. It resets to `0` after a
-    transient failure or when the source is removed.
+    existing window instead of stacking a new one. Critical events use `0` and
+    open a new window. The ID resets to `0` after a transient failure or when the
+    source is removed.
   - `app_icon = ""`
   - `summary` and `body` from the source templates
   - no actions
@@ -247,8 +250,8 @@ Per-source, monotonic clock, no persistence.
 | Non-UTF-8 bytes | Lossy conversion per line | Decided |
 | `$XDG_RUNTIME_DIR` unset | `/run/user/<uid>` if present, else exit | Decided |
 | Line longer than cap | Keep cap, discard rest, match once at newline | Decided |
-| File shrinks | Reset offset to 0 | Decided |
-| Inode changes | Reopen at current end | Decided |
+| File shrinks or is truncated/refilled | Size or first-byte fingerprint reset to 0 | Decided |
+| Inode changes | Drain old inode, reopen new at end | Decided |
 | Queue full | Drop oldest of same source, log `queue_full` | Decided |
 | Notification service absent | Drop, log `no_service`, keep tailing | Decided |
 | Transient D-Bus failure | Retry 1/2/4 s, then drop and log | Decided |

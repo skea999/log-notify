@@ -4,7 +4,8 @@
 //! covers missing files, copytruncate, inode replacement, and delete/recreate
 //! without a separate file watch.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::io;
 use std::os::fd::AsFd;
 use std::os::unix::fs::MetadataExt;
@@ -16,7 +17,7 @@ use rustix::event::{PollFd, PollFlags, poll};
 use rustix::fd::OwnedFd;
 use rustix::pipe::{PipeFlags, pipe_with};
 
-use crate::tail::{Line, TailError, Tailer};
+use crate::tail::{Line, READ_BUDGET_BYTES, TailError, Tailer};
 
 /// One line emitted by a watched source.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +80,8 @@ pub struct Watcher {
     inotify: Inotify,
     sources: Vec<SourceState>,
     dir_watches: HashMap<PathBuf, WatchDescriptor>,
+    pending_ignores: HashSet<WatchDescriptor>,
+    pending: HashSet<usize>,
     warnings: Vec<String>,
     shutdown_reader: OwnedFd,
     shutdown_writer: Arc<OwnedFd>,
@@ -103,6 +106,8 @@ impl Watcher {
             inotify,
             sources: Vec::with_capacity(paths.len()),
             dir_watches: HashMap::new(),
+            pending_ignores: HashSet::new(),
+            pending: HashSet::new(),
             warnings: Vec::new(),
             shutdown_reader,
             shutdown_writer: Arc::new(shutdown_writer),
@@ -116,6 +121,21 @@ impl Watcher {
         }
         for index in 0..watcher.sources.len() {
             watcher.ensure_watch(index);
+            if watcher
+                .sources
+                .get(index)
+                .is_some_and(|source| source.tailer.is_none())
+            {
+                let Some(path) = watcher.sources.get(index).map(|source| source.path.clone())
+                else {
+                    continue;
+                };
+                let has_watch = nearest_existing_dir(&path)
+                    .is_some_and(|directory| watcher.dir_watches.contains_key(&directory));
+                if !has_watch {
+                    return Err(TailError::CannotWatch { path });
+                }
+            }
         }
 
         Ok(watcher)
@@ -145,6 +165,20 @@ impl Watcher {
     /// Block until a file event produces lines or shutdown is requested.
     pub fn wait(&mut self) -> Result<Wake, TailError> {
         loop {
+            if !self.pending.is_empty() {
+                let pending = std::mem::take(&mut self.pending);
+                let mut lines = Vec::new();
+                for index in pending {
+                    self.reconcile_one(index, &mut lines);
+                }
+                if !lines.is_empty() {
+                    return Ok(Wake::Lines(lines));
+                }
+                if !self.pending.is_empty() {
+                    continue;
+                }
+            }
+
             let (inotify_ready, shutdown_ready, reload_ready) = self.poll()?;
             if shutdown_ready {
                 self.drain_shutdown()?;
@@ -159,23 +193,19 @@ impl Watcher {
             }
 
             let mut buffer = [0_u8; 4096];
+            let mut events = Vec::new();
             let mut overflow = false;
             {
-                let events = match self.inotify.read_events(&mut buffer) {
+                let raw = match self.inotify.read_events(&mut buffer) {
                     Ok(events) => events,
                     Err(source) if source.kind() == io::ErrorKind::WouldBlock => continue,
                     Err(source) => return Err(inotify_error(source)),
                 };
-                for event in events {
+                for event in raw {
                     if event.mask.contains(EventMask::Q_OVERFLOW) {
                         overflow = true;
                     }
-                    if event.mask.intersects(
-                        EventMask::DELETE_SELF | EventMask::MOVE_SELF | EventMask::IGNORED,
-                    ) {
-                        let watch = event.wd;
-                        self.dir_watches.retain(|_, current| current != &watch);
-                    }
+                    events.push((event.wd, event.mask, event.name.map(OsString::from)));
                 }
             }
             if overflow {
@@ -183,8 +213,45 @@ impl Watcher {
                     .push("inotify queue overflow; re-reading from offsets".to_owned());
             }
 
+            let mut targets = HashSet::new();
+            let mut reconcile_all = overflow;
+            for (watch, mask, name) in events {
+                if mask
+                    .intersects(EventMask::DELETE_SELF | EventMask::MOVE_SELF | EventMask::IGNORED)
+                {
+                    if mask.contains(EventMask::IGNORED) && self.pending_ignores.remove(&watch) {
+                        continue;
+                    }
+                    self.dir_watches.retain(|_, current| current != &watch);
+                    reconcile_all = true;
+                    continue;
+                }
+                let Some(directory) = self
+                    .dir_watches
+                    .iter()
+                    .find(|(_, current)| **current == watch)
+                    .map(|(directory, _)| directory.clone())
+                else {
+                    reconcile_all = true;
+                    continue;
+                };
+                let changed = name
+                    .as_ref()
+                    .map_or_else(|| directory.clone(), |name| directory.join(name));
+                for (index, source) in self.sources.iter().enumerate() {
+                    if source.path.starts_with(&changed) {
+                        targets.insert(index);
+                    }
+                }
+            }
+            if reconcile_all {
+                targets.extend(0..self.sources.len());
+            }
+
             let mut lines = Vec::new();
-            self.reconcile_all(&mut lines);
+            for index in targets {
+                self.reconcile_one(index, &mut lines);
+            }
             if lines.is_empty() {
                 return Ok(Wake::Idle);
             }
@@ -260,10 +327,24 @@ impl Watcher {
 
         self.sources = sources;
         self.line_cap = line_cap;
+        self.pending.clear();
 
-        let watches = std::mem::take(&mut self.dir_watches);
-        for (_, watch) in watches {
-            let _ = self.inotify.watches().remove(watch);
+        let required: HashSet<PathBuf> = self
+            .sources
+            .iter()
+            .filter_map(|source| nearest_existing_dir(&source.path))
+            .collect();
+        let stale: Vec<PathBuf> = self
+            .dir_watches
+            .keys()
+            .filter(|directory| !required.contains(*directory))
+            .cloned()
+            .collect();
+        for directory in stale {
+            if let Some(watch) = self.dir_watches.remove(&directory) {
+                self.pending_ignores.insert(watch.clone());
+                let _ = self.inotify.watches().remove(watch);
+            }
         }
         for index in 0..self.sources.len() {
             self.ensure_watch(index);
@@ -300,13 +381,8 @@ impl Watcher {
         }
     }
 
-    fn reconcile_all(&mut self, lines: &mut Vec<TailedLine>) {
-        for index in 0..self.sources.len() {
-            self.reconcile_one(index, lines);
-        }
-    }
-
     fn reconcile_one(&mut self, index: usize, lines: &mut Vec<TailedLine>) {
+        self.pending.remove(&index);
         let Some(source) = self.sources.get(index) else {
             return;
         };
@@ -323,15 +399,31 @@ impl Watcher {
                 Ok(metadata) => {
                     if metadata.dev() != tailer.dev() || metadata.ino() != tailer.ino() {
                         warnings.push(format!(
-                            "source {} replaced; reopening at end",
+                            "source {} replaced; draining old inode and reopening at end",
                             path.display()
                         ));
+                        match tailer.read_new_lines() {
+                            Ok(found) => {
+                                lines.extend(found.into_iter().map(|line| TailedLine {
+                                    source: index,
+                                    line,
+                                }));
+                            }
+                            Err(error) => warnings.push(format!("{error}")),
+                        }
                         match Tailer::open(&path, self.line_cap) {
                             Ok(new_tailer) => self.set_tailer(index, new_tailer),
                             Err(error) => warnings.push(format!("{error}")),
                         }
                     } else {
-                        if metadata.len() < tailer.offset() {
+                        let fingerprint_changed = match tailer.current_fingerprint() {
+                            Ok(fingerprint) => fingerprint != tailer.fingerprint(),
+                            Err(error) => {
+                                warnings.push(format!("{error}"));
+                                false
+                            }
+                        };
+                        if metadata.len() < tailer.offset() || fingerprint_changed {
                             warnings.push(format!(
                                 "source {} shrank; resetting offset",
                                 path.display()
@@ -340,12 +432,15 @@ impl Watcher {
                                 warnings.push(format!("{error}"));
                             }
                         }
-                        match tailer.read_new_lines() {
-                            Ok(found) => {
+                        match tailer.read_new_lines_budget(READ_BUDGET_BYTES) {
+                            Ok((found, more)) => {
                                 lines.extend(found.into_iter().map(|line| TailedLine {
                                     source: index,
                                     line,
                                 }));
+                                if more {
+                                    self.pending.insert(index);
+                                }
                                 self.set_tailer(index, tailer);
                             }
                             Err(error) => {

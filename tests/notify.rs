@@ -63,18 +63,32 @@ impl Sleep for FakeSleep {
 }
 
 fn event(source: usize, body: &str) -> NotificationEvent {
+    event_with_urgency(source, body, Urgency::Normal)
+}
+
+fn event_with_urgency(source: usize, body: &str, urgency: Urgency) -> NotificationEvent {
     NotificationEvent {
         source,
         source_path: PathBuf::from(format!("/var/log/source-{source}.log")),
         summary: "summary".to_owned(),
         body: body.to_owned(),
-        urgency: Urgency::Normal,
+        urgency,
     }
 }
 
 fn dropped_log(dir: &TestDir) -> (Arc<DroppedLog>, PathBuf) {
     let path = dir.file("dropped.log");
     (Arc::new(DroppedLog::open(&path)), path)
+}
+
+fn queue_fixture(dir: &TestDir, capacity: usize) -> (EventQueue, PathBuf) {
+    let (dropped, path) = dropped_log(dir);
+    (EventQueue::new(vec![capacity], dropped), path)
+}
+
+fn push_pair(queue: &EventQueue) {
+    queue.push(event(0, "a"));
+    queue.push(event(0, "b"));
 }
 
 fn read_log(path: &PathBuf) -> String {
@@ -103,14 +117,28 @@ fn spawn_worker(dir: &TestDir, results: Vec<Result<u32, NotifyError>>) -> Worker
     (queue, worker, calls, sleeps, path)
 }
 
+fn worker_with_events(
+    dir: &TestDir,
+    results: Vec<Result<u32, NotifyError>>,
+    events: Vec<NotificationEvent>,
+) -> (Worker, Calls) {
+    let (queue, worker, calls, _sleeps, _path) = spawn_worker(dir, results);
+    for event in events {
+        queue.push(event);
+    }
+    (worker, calls)
+}
+
+fn id_results() -> Vec<Result<u32, NotifyError>> {
+    vec![Ok(10), Ok(11), Ok(12)]
+}
+
 #[test]
 fn queue_overflow_drops_oldest_for_the_source() {
     let dir = TestDir::new("notify");
-    let (dropped, path) = dropped_log(&dir);
-    let queue = EventQueue::new(vec![2], dropped);
+    let (queue, path) = queue_fixture(&dir, 2);
 
-    queue.push(event(0, "a"));
-    queue.push(event(0, "b"));
+    push_pair(&queue);
     queue.push(event(0, "c"));
 
     assert_eq!(queue.len(), 2);
@@ -150,7 +178,7 @@ fn worker_retries_transient_then_succeeds() {
     );
 
     queue.push(event(0, "hello"));
-    worker.shutdown();
+    worker.drain();
 
     assert_eq!(calls.lock().unwrap().len(), 2);
     assert_eq!(*sleeps.lock().unwrap(), vec![Duration::from_secs(1)]);
@@ -171,7 +199,7 @@ fn worker_drops_after_retries_are_exhausted() {
     );
 
     queue.push(event(0, "hello"));
-    worker.shutdown();
+    worker.drain();
 
     assert_eq!(calls.lock().unwrap().len(), 4);
     assert_eq!(
@@ -195,7 +223,7 @@ fn worker_drops_missing_service_without_retry() {
     );
 
     queue.push(event(0, "hello"));
-    worker.shutdown();
+    worker.drain();
 
     assert_eq!(calls.lock().unwrap().len(), 1);
     assert!(sleeps.lock().unwrap().is_empty());
@@ -204,17 +232,50 @@ fn worker_drops_missing_service_without_retry() {
 }
 
 #[test]
+fn queue_stop_drops_pending_and_logs() {
+    let dir = TestDir::new("notify");
+    let (queue, path) = queue_fixture(&dir, 2);
+
+    push_pair(&queue);
+    queue.stop();
+    queue.push(event(0, "c"));
+
+    assert!(queue.is_empty());
+    let log = read_log(&path);
+    assert!(log.contains("shutdown"), "{log}");
+    assert!(log.contains("\ta\n"), "{log}");
+    assert!(log.contains("\tb\n"), "{log}");
+    assert!(log.contains("\tc\n"), "{log}");
+}
+
+#[test]
 fn worker_reuses_replaces_id_per_source() {
     let dir = TestDir::new("notify");
-    let (queue, mut worker, calls, _sleeps, _path) =
-        spawn_worker(&dir, vec![Ok(10), Ok(11), Ok(12)]);
-
-    queue.push(event(0, "a"));
-    queue.push(event(0, "b"));
-    queue.push(event(0, "c"));
-    worker.shutdown();
+    let (mut worker, calls) = worker_with_events(
+        &dir,
+        id_results(),
+        vec![event(0, "a"), event(0, "b"), event(0, "c")],
+    );
+    worker.drain();
 
     assert_eq!(*calls.lock().unwrap(), vec![(0, 0), (0, 10), (0, 11)]);
+}
+
+#[test]
+fn critical_events_do_not_reuse_ids() {
+    let dir = TestDir::new("notify");
+    let (mut worker, calls) = worker_with_events(
+        &dir,
+        id_results(),
+        vec![
+            event(0, "a"),
+            event_with_urgency(0, "critical", Urgency::Critical),
+            event(0, "c"),
+        ],
+    );
+    worker.drain();
+
+    assert_eq!(*calls.lock().unwrap(), vec![(0, 0), (0, 0), (0, 0)]);
 }
 
 #[test]
@@ -222,7 +283,7 @@ fn worker_shutdown_without_events_is_immediate() {
     let dir = TestDir::new("notify");
     let (queue, mut worker, calls, _sleeps, path) = spawn_worker(&dir, Vec::new());
 
-    worker.shutdown();
+    worker.stop();
 
     assert_eq!(calls.lock().unwrap().len(), 0);
     assert!(read_log(&path).is_empty());

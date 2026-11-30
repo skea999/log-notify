@@ -3,6 +3,7 @@
 //! TOML sources, queue capacities, and the dropped-event log are validated at
 //! startup. Errors carry the config file, line, and reason.
 
+use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -14,6 +15,8 @@ use crate::pattern::{CompiledPattern, PatternError};
 
 /// Default maximum bytes considered per log line.
 pub const DEFAULT_LINE_CAP_BYTES: usize = 8192;
+/// Maximum bytes considered per log line.
+pub const MAX_LINE_CAP_BYTES: usize = 1_048_576;
 /// Default dropped-event log path.
 pub const DEFAULT_DROPPED_LOG: &str = "/var/log/log-notify.log";
 /// Default pending notification capacity per source.
@@ -46,12 +49,6 @@ pub struct General {
 pub struct Source {
     /// Log file path.
     pub path: PathBuf,
-    /// Rust `regex` pattern source.
-    pub pattern: String,
-    /// Notification title template source.
-    pub summary: String,
-    /// Notification body template source.
-    pub body: String,
     /// Compiled regex and templates.
     pub compiled: CompiledPattern,
     /// Notification urgency.
@@ -156,12 +153,14 @@ impl Config {
             Some(spanned) => {
                 let span = spanned.span();
                 let value = spanned.into_inner();
-                if value == 0 {
+                if value == 0 || value > MAX_LINE_CAP_BYTES {
                     return Err(validation(
                         path,
                         text,
                         span,
-                        "general.line_cap_bytes must be greater than 0".to_owned(),
+                        format!(
+                            "general.line_cap_bytes must be between 1 and {MAX_LINE_CAP_BYTES}"
+                        ),
                     ));
                 }
                 value
@@ -169,9 +168,11 @@ impl Config {
             None => DEFAULT_LINE_CAP_BYTES,
         };
 
+        let mut dropped_log_span = 0..0;
         let dropped_log = match general.dropped_log {
             Some(spanned) => {
                 let span = spanned.span();
+                dropped_log_span = span.clone();
                 let value = spanned.into_inner();
                 if value.trim().is_empty() {
                     return Err(validation(
@@ -196,9 +197,23 @@ impl Config {
         }
 
         let mut sources = Vec::with_capacity(raw.sources.len());
+        let mut seen_paths = HashSet::new();
         for (index, raw_source) in raw.sources.into_iter().enumerate() {
             let number = index + 1;
+            let path_span = raw_source.path.span();
             let source_path = required_text(path, text, number, "path", raw_source.path, true)?;
+            let source_path_buf = PathBuf::from(&source_path);
+            if !seen_paths.insert(source_path_buf.clone()) {
+                return Err(validation(
+                    path,
+                    text,
+                    path_span,
+                    format!(
+                        "source {number}: duplicate path {}",
+                        source_path_buf.display()
+                    ),
+                ));
+            }
             let pattern_span = raw_source.pattern.span();
             let pattern_text =
                 required_text(path, text, number, "pattern", raw_source.pattern, false)?;
@@ -262,16 +277,25 @@ impl Config {
             let enabled = raw_source.enabled.is_none_or(Spanned::into_inner);
 
             sources.push(Source {
-                path: PathBuf::from(source_path),
-                pattern: pattern_text,
-                summary: summary_text,
-                body: body_text,
+                path: source_path_buf,
                 compiled,
                 urgency,
                 cooldown_secs,
                 queue_capacity,
                 enabled,
             });
+        }
+
+        if let Some(source) = sources.iter().find(|source| source.path == dropped_log) {
+            return Err(validation(
+                path,
+                text,
+                dropped_log_span,
+                format!(
+                    "general.dropped_log must not equal source path {}",
+                    source.path.display()
+                ),
+            ));
         }
 
         Ok(Self {

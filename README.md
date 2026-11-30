@@ -9,7 +9,8 @@ desktop notifications.
 security control: it reads logs, reports matches, and keeps running when the
 desktop notification service is absent.
 
-**Status:** v0.2.0 released on 2026-11-30. CI is green. Release assets:
+**Status:** v0.2.0 released on 2026-11-30. Post-release review hardening is on
+`main`; `v0.2.1` pending. Release assets:
 [`v0.2.0`](https://github.com/skea999/log-notify/releases/tag/v0.2.0).
 
 ## Overview
@@ -214,7 +215,7 @@ General fields:
 
 | Field | Default | Description |
 |-------|---------|-------------|
-| `general.line_cap_bytes` | `8192` | Maximum bytes per line. Longer lines are capped before matching. |
+| `general.line_cap_bytes` | `8192` | Maximum bytes per line, `1..=1048576`. Longer lines are capped before matching. |
 | `general.dropped_log` | `/var/log/log-notify.log` | File for dropped events. If unwritable, the daemon logs one warning to stderr and falls back to stderr. |
 
 ### Notification urgency
@@ -227,8 +228,9 @@ General fields:
 
 The notification `app_name` is `log-notify`. The worker remembers the
 notification ID for each source and reuses it, so a later event from the same
-source updates the existing window instead of stacking a new one. The ID resets
-after a delivery failure or when the source is removed.
+source updates the existing window instead of stacking a new one. Critical
+events always open a new window and do not overwrite a previous critical alert.
+The ID resets after a delivery failure or when the source is removed.
 
 ## Runtime behavior
 
@@ -236,6 +238,10 @@ after a delivery failure or when the source is removed.
 - **Complete lines only.** A partial trailing line stays buffered until `\n`
   arrives. When a line exceeds the cap, the first `line_cap_bytes` are kept, the
   rest is discarded until the newline, and the capped prefix is matched once.
+- **Bounded catch-up.** A source reads at most 1 MiB per cycle. Remaining data is
+  drained on the next loop without waiting for another inotify event.
+- **Truncation marker.** A capped line appends `[truncated]` to the notification
+  body, so a clipped excerpt is not mistaken for the full line.
 - **Rotation.** If the file shrinks below the last offset (copytruncate), reset
   the offset to 0 and read the new content. If the inode changes, reopen the path
   from its current end.
@@ -289,7 +295,8 @@ Cargo.toml
 rust-toolchain.toml
 ci/                CI container image
 scripts/           test, static, docs, duplicate, release gates
-src/main.rs        CLI, startup, config load, fail-loud validation
+src/main.rs        CLI parsing and exit code
+src/runtime.rs     startup, config state, reload, dispatch, worker lifecycle
 src/config.rs      TOML parse and validation, regex compilation
 src/tail.rs        inotify tailer: offsets, partial lines, shrink reset
 src/notify.rs      queue, notifier worker, dropped log, zbus backend
@@ -313,7 +320,7 @@ scripts/dev.sh verify     # static + docs + static-musl release package
 CI runs the same sequence in a container. The release package is built with
 `x86_64-unknown-linux-musl` and must have zero dynamic dependencies.
 
-The notification backend is zbus 6.5 with a dedicated worker. The file-event
+The notification backend is zbus 6.6 with a dedicated worker. The file-event
 backend is the direct `inotify` crate, Linux only.
 
 CI runs the same gates on `ubuntu-latest` with a pinned Rust toolchain. Release

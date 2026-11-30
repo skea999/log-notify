@@ -10,8 +10,6 @@ pub mod cooldown;
 pub mod lock;
 pub mod notify;
 pub mod pattern;
+pub mod runtime;
 pub mod tail;
 pub mod watch;
-
-/// Crate version from Cargo metadata.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");

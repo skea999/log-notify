@@ -5,18 +5,19 @@ matches per-source regexes, and emits freedesktop desktop notifications through
 D-Bus. It is a notifier, not a security control.
 
 **Stack:** Rust stable (edition 2024), Linux only. inotify-driven, no polling.
-D-Bus `org.freedesktop.Notifications` via zbus 6.5. TOML config, Rust `regex`
+D-Bus `org.freedesktop.Notifications` via zbus 6.6. TOML config, Rust `regex`
 patterns. Main loop never calls D-Bus; a bounded queue and a dedicated notifier
 worker isolate delivery.
 
-**State:** v0.2.0 released (2026-11-30); binary and flake assets published.
-Canonical work list: `tasks/todo.md`.
+**State:** v0.2.0 released (2026-11-30); post-release review hardening on
+`main`; `v0.2.1` pending. Canonical work list: `tasks/todo.md`.
 
 ## Project Structure
 
 ```text
 src/                 Rust implementation
-src/main.rs          CLI, startup, config load, fail-loud validation
+src/main.rs          CLI parsing and exit code
+src/runtime.rs       startup, config state, reload, dispatch, worker lifecycle
 src/config.rs        TOML parse and validation, regex compilation
 src/tail.rs          inotify tailer: offsets, partial lines, shrink reset
 src/notify.rs        notification queue, worker, dropped log, zbus backend

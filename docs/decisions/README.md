@@ -5,7 +5,7 @@
 | [0001](0001-record-architecture-decisions.md) | Record architecture decisions | Accepted |
 | [0002](0002-rust-single-binary-daemon.md) | Rust single-binary daemon | Accepted |
 | [0003](0003-read-only-log-relay.md) | Read-only log relay, no native hooks | Accepted |
-| [0004](0004-zbus-notification-backend.md) | zbus 6.5 notification backend | Accepted |
+| [0004](0004-zbus-notification-backend.md) | zbus 6.6 notification backend | Accepted |
 | [0005](0005-toml-config-fail-loud.md) | TOML config with fail-loud validation | Accepted |
 | [0006](0006-keep-isc-license.md) | Keep the ISC license | Accepted |
 | [0007](0007-defer-sighup-reload.md) | Defer SIGHUP config reload to v0.2 | Accepted |

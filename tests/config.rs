@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 
 use log_notify::config::{
     Config, ConfigError, DEFAULT_DROPPED_LOG, DEFAULT_LINE_CAP_BYTES, DEFAULT_QUEUE_CAPACITY,
-    MAX_QUEUE_CAPACITY, SYSTEM_CONFIG_PATH, Urgency, default_paths, load, load_from,
+    MAX_LINE_CAP_BYTES, MAX_QUEUE_CAPACITY, SYSTEM_CONFIG_PATH, Urgency, default_paths, load,
+    load_from,
 };
 
 const FULL_CONFIG: &str = r#"
@@ -68,7 +69,6 @@ summary = "s"
         PathBuf::from(DEFAULT_DROPPED_LOG)
     );
     let source = &config.sources[0];
-    assert_eq!(source.body, "");
     assert_eq!(source.urgency, Urgency::Normal);
     assert_eq!(source.cooldown_secs, 0);
     assert_eq!(source.queue_capacity, DEFAULT_QUEUE_CAPACITY);
@@ -197,7 +197,7 @@ summary = "s"
     let err = Config::parse(Path::new("test.toml"), text).expect_err("zero line cap");
 
     assert!(matches!(err, ConfigError::Validation { .. }));
-    assert!(format!("{err}").contains("line_cap_bytes must be greater than 0"));
+    assert!(format!("{err}").contains("line_cap_bytes must be between 1"));
 }
 
 #[test]
@@ -271,6 +271,62 @@ summary = "s"
 
     assert!(matches!(err, ConfigError::Validation { .. }));
     assert!(format!("{err}").contains("reserved capture"));
+}
+
+#[test]
+fn rejects_duplicate_source_paths() {
+    let text = r#"
+[[source]]
+path = "/var/log/a.log"
+pattern = "x"
+summary = "s"
+
+[[source]]
+path = "/var/log/a.log"
+pattern = "y"
+summary = "t"
+"#;
+    let err = Config::parse(Path::new("test.toml"), text).expect_err("duplicate path");
+
+    assert!(matches!(err, ConfigError::Validation { .. }));
+    assert!(format!("{err}").contains("duplicate path"));
+}
+
+#[test]
+fn rejects_dropped_log_equal_to_source_path() {
+    let text = r#"
+[general]
+dropped_log = "/var/log/a.log"
+
+[[source]]
+path = "/var/log/a.log"
+pattern = "x"
+summary = "s"
+"#;
+    let err = Config::parse(Path::new("test.toml"), text).expect_err("drop log collision");
+
+    assert!(matches!(err, ConfigError::Validation { .. }));
+    assert!(format!("{err}").contains("must not equal source path"));
+}
+
+#[test]
+fn rejects_line_cap_above_max() {
+    let text = format!(
+        r#"
+[general]
+line_cap_bytes = {}
+
+[[source]]
+path = "/var/log/a.log"
+pattern = "x"
+summary = "s"
+"#,
+        MAX_LINE_CAP_BYTES + 1
+    );
+    let err = Config::parse(Path::new("test.toml"), &text).expect_err("line cap too large");
+
+    assert!(matches!(err, ConfigError::Validation { .. }));
+    assert!(format!("{err}").contains("line_cap_bytes must be between 1"));
 }
 
 #[test]

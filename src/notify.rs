@@ -3,7 +3,9 @@
 use std::collections::{HashMap, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -46,6 +48,8 @@ pub enum DropReason {
     NoService,
     /// Retries were exhausted.
     NotifyFailed,
+    /// The daemon stopped before delivery.
+    Shutdown,
 }
 
 impl DropReason {
@@ -56,6 +60,7 @@ impl DropReason {
             Self::QueueFull => "queue_full",
             Self::NoService => "no_service",
             Self::NotifyFailed => "notify_failed",
+            Self::Shutdown => "shutdown",
         }
     }
 }
@@ -122,7 +127,12 @@ impl DroppedLog {
     /// stderr; the daemon keeps running.
     #[must_use]
     pub fn open(path: &Path) -> Self {
-        match OpenOptions::new().create(true).append(true).open(path) {
+        match OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(path)
+        {
             Ok(file) => Self {
                 writer: Mutex::new(DroppedWriter::File(BufWriter::new(file))),
             },
@@ -172,6 +182,7 @@ pub struct EventQueue {
     inner: Mutex<QueueInner>,
     ready: Condvar,
     capacities: Vec<usize>,
+    stopped: Arc<AtomicBool>,
     dropped: Arc<DroppedLog>,
 }
 
@@ -195,6 +206,7 @@ impl EventQueue {
             }),
             ready: Condvar::new(),
             capacities,
+            stopped: Arc::new(AtomicBool::new(false)),
             dropped,
         }
     }
@@ -213,37 +225,50 @@ impl EventQueue {
             return;
         }
 
-        let mut inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if inner.shutdown {
-            return;
-        }
-
-        let count = inner.per_source.get(source).copied().unwrap_or(0);
-        if count >= capacity
-            && let Some(position) = inner
-                .events
-                .iter()
-                .position(|queued| queued.source == source)
-            && let Some(dropped) = inner.events.remove(position)
+        let mut overflowed = None;
         {
-            if let Some(current) = inner.per_source.get_mut(source) {
-                *current = current.saturating_sub(1);
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if inner.shutdown {
+                drop(inner);
+                self.dropped.log(&DroppedEvent {
+                    event,
+                    reason: DropReason::Shutdown,
+                    detail: None,
+                });
+                return;
             }
-            self.dropped.log(&DroppedEvent {
-                event: dropped,
-                reason: DropReason::QueueFull,
-                detail: None,
-            });
+
+            let count = inner.per_source.get(source).copied().unwrap_or(0);
+            if count >= capacity
+                && let Some(position) = inner
+                    .events
+                    .iter()
+                    .position(|queued| queued.source == source)
+                && let Some(dropped) = inner.events.remove(position)
+            {
+                if let Some(current) = inner.per_source.get_mut(source) {
+                    *current = current.saturating_sub(1);
+                }
+                overflowed = Some(DroppedEvent {
+                    event: dropped,
+                    reason: DropReason::QueueFull,
+                    detail: None,
+                });
+            }
+
+            inner.events.push_back(event);
+            if let Some(current) = inner.per_source.get_mut(source) {
+                *current = current.saturating_add(1);
+            }
+            self.ready.notify_one();
         }
 
-        inner.events.push_back(event);
-        if let Some(current) = inner.per_source.get_mut(source) {
-            *current = current.saturating_add(1);
+        if let Some(dropped) = overflowed {
+            self.dropped.log(&dropped);
         }
-        self.ready.notify_one();
     }
 
     /// Pop the oldest event, blocking until one exists or shutdown is requested.
@@ -265,7 +290,7 @@ impl EventQueue {
         Some(event)
     }
 
-    /// Wake the worker and stop accepting events.
+    /// Wake the worker and stop accepting events. Queued events are processed.
     pub fn shutdown(&self) {
         let mut inner = self
             .inner
@@ -273,6 +298,35 @@ impl EventQueue {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         inner.shutdown = true;
         self.ready.notify_all();
+    }
+
+    /// Wake the worker and discard queued events, logging each as `shutdown`.
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+        let pending: Vec<NotificationEvent> = {
+            let mut inner = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            inner.shutdown = true;
+            inner.per_source.fill(0);
+            let pending = inner.events.drain(..).collect();
+            self.ready.notify_all();
+            pending
+        };
+        for event in pending {
+            self.dropped.log(&DroppedEvent {
+                event,
+                reason: DropReason::Shutdown,
+                detail: None,
+            });
+        }
+    }
+
+    /// Token shared with the worker to cancel in-flight retries.
+    #[must_use]
+    pub fn stop_token(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.stopped)
     }
 
     /// Current number of queued events.
@@ -308,12 +362,14 @@ impl Worker {
         sleeper: Arc<dyn Sleep>,
     ) -> Self {
         let worker_queue = Arc::clone(&queue);
+        let stopped = queue.stop_token();
         let handle = thread::spawn(move || {
             run_worker(
                 worker_queue.as_ref(),
                 notifier,
                 dropped.as_ref(),
                 sleeper.as_ref(),
+                stopped.as_ref(),
             );
         });
         Self {
@@ -322,18 +378,31 @@ impl Worker {
         }
     }
 
-    /// Stop accepting events and join the worker.
-    pub fn shutdown(&mut self) {
+    /// Stop accepting events, drain queued events, and join the worker.
+    pub fn drain(&mut self) {
         self.queue.shutdown();
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
+        self.join();
+    }
+
+    /// Stop immediately, discard queued events, and join the worker.
+    pub fn stop(&mut self) {
+        self.queue.stop();
+        self.join();
+    }
+
+    fn join(&mut self) {
+        if let Some(handle) = self.handle.take()
+            && handle.join().is_err()
+        {
+            eprintln!("log-notify: notifier worker panicked");
+            self.queue.stop();
         }
     }
 }
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        self.shutdown();
+        self.stop();
     }
 }
 
@@ -402,7 +471,7 @@ fn connect() -> Result<zbus::Connection, NotifyError> {
             .build()
             .await
     })
-    .map_err(|error| classify(&error))
+    .map_err(|error| NotifyError::NoService(error.to_string()))
 }
 
 fn send(
@@ -432,14 +501,31 @@ fn run_worker(
     mut notifier: Box<dyn Notifier>,
     dropped: &DroppedLog,
     sleeper: &dyn Sleep,
+    stopped: &AtomicBool,
 ) {
     let mut replaces: HashMap<usize, u32> = HashMap::new();
     while let Some(event) = queue.pop() {
         let source = event.source;
-        let replaces_id = replaces.get(&source).copied().unwrap_or(0);
-        match deliver_event(notifier.as_mut(), dropped, sleeper, event, replaces_id) {
+        let critical = event.urgency == Urgency::Critical;
+        let replaces_id = if critical {
+            0
+        } else {
+            replaces.get(&source).copied().unwrap_or(0)
+        };
+        match deliver_event(
+            notifier.as_mut(),
+            dropped,
+            sleeper,
+            event,
+            replaces_id,
+            stopped,
+        ) {
             Some(id) => {
-                replaces.insert(source, id);
+                if critical {
+                    replaces.remove(&source);
+                } else if id != 0 {
+                    replaces.insert(source, id);
+                }
             }
             None => {
                 replaces.remove(&source);
@@ -451,17 +537,26 @@ fn run_worker(
 /// Deliver one event with the retry policy. Public for `--once`.
 ///
 /// Returns the notification ID on success. A transient failure resets the
-/// replacement ID to zero before retrying.
+/// replacement ID to zero before retrying. `stopped` cancels retries promptly.
 pub fn deliver_event(
     notifier: &mut dyn Notifier,
     dropped: &DroppedLog,
     sleeper: &dyn Sleep,
     event: NotificationEvent,
     replaces_id: u32,
+    stopped: &AtomicBool,
 ) -> Option<u32> {
     let mut retry = 0;
     let mut current_id = replaces_id;
     loop {
+        if stopped.load(Ordering::Acquire) {
+            dropped.log(&DroppedEvent {
+                event,
+                reason: DropReason::Shutdown,
+                detail: None,
+            });
+            return None;
+        }
         match notifier.notify(&event, current_id) {
             Ok(id) => return Some(id),
             Err(NotifyError::NoService(detail)) => {
@@ -490,15 +585,15 @@ pub fn deliver_event(
 }
 
 fn classify(error: &zbus::Error) -> NotifyError {
-    let text = error.to_string();
-    if text.contains("ServiceUnknown")
-        || text.contains("NameHasNoOwner")
-        || text.contains("org.freedesktop.DBus.Error.ServiceUnknown")
+    if let zbus::Error::FDO(fdo) = error
+        && matches!(
+            fdo.as_ref(),
+            zbus::fdo::Error::ServiceUnknown(_) | zbus::fdo::Error::NameHasNoOwner(_)
+        )
     {
-        NotifyError::NoService(text)
-    } else {
-        NotifyError::Transient(text)
+        return NotifyError::NoService(error.to_string());
     }
+    NotifyError::Transient(error.to_string())
 }
 
 fn format_dropped(dropped: &DroppedEvent) -> String {
@@ -508,7 +603,7 @@ fn format_dropped(dropped: &DroppedEvent) -> String {
     let detail = dropped.detail.as_deref().map_or_else(String::new, one_line);
     format!(
         "{timestamp}\t{}\t{}\t{detail}\t{}\t{}\n",
-        dropped.event.source_path.display(),
+        one_line(&dropped.event.source_path.to_string_lossy()),
         dropped.reason.as_str(),
         one_line(&dropped.event.summary),
         one_line(&dropped.event.body)

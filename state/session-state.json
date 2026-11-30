@@ -1,11 +1,10 @@
 {
   "goal": "log-notify v0.1: Rust daemon that tails configured log files, matches per-source regexes, and emits freedesktop notifications through D-Bus with reliable bounded delivery.",
-  "status": "v0.2.0-released",
+  "status": "v0.2.0-released-review-fixes-on-main",
   "active_goals": [
-    "v0.1.0 released 2026-11-27.",
-    "v0.2.0 released 2026-11-30: SIGHUP reload + per-source replaces_id.",
-    "Release assets: static musl tarball + sha256, flake source + sha256.",
-    "Tag CI 46476421470 green; nix pin commit 92f9b83; flake build verified."
+    "v0.2.0 released 2026-11-30.",
+    "Post-release review fixes implemented: Runtime extraction, bounded reads, fingerprint rotation, old-inode drain, config collision validation, cancellation-aware shutdown, worker reuse on reload, dependency trimming.",
+    "Review fixes are on main; patch release pending."
   ],
   "decisions": [
     "Rust stable, edition 2024, single binary, Linux only, synchronous main loop, inotify-driven with no polling.",
@@ -17,7 +16,7 @@
     "Queue overflow drops the oldest event of that source and logs it. No durable spool; pending events are lost on restart.",
     "Notification failures retry 3 times with 1/2/4 s backoff and a 5 s zbus method timeout; missing service or exhausted retries drop and log.",
     "Dropped-event log defaults to /var/log/log-notify.log; if unwritable, warn once and fall back to stderr.",
-    "zbus 6.5 async API driven by zbus::block_on in the worker; no async runtime.",
+    "zbus 6.6 async API driven by zbus::block_on in the worker; no async runtime.",
     "Non-UTF-8 lines use lossy conversion. Over-cap lines keep the capped prefix, discard the rest, and match once.",
     "XDG_RUNTIME_DIR unset: use /run/user/<uid> if present, else exit with a clear error.",
     "--once exits after the first regex match is processed; normal mode waits for delivery or drop outcome. Config paths: /etc/log-notify/log-notify.toml, then ~/.config/log-notify/log-notify.toml.",
@@ -43,7 +42,7 @@
     "Notification delivery uses a bounded EventQueue with per-source capacities; overflow drops the oldest event of that source and logs queue_full.",
     "Worker owns the notifier; retries transient failures 3 times with 1/2/4s, drops no_service immediately, logs terminal notify_failed.",
     "DroppedLog appends timestamp/path/reason/detail/summary/body, flushes each line, falls back to stderr.",
-    "ZbusNotifier uses zbus 6.5 Builder::session().method_timeout(5s), block_on, urgency hint, critical expiry 0, normal/low -1; reconnects lazily after errors.",
+    "ZbusNotifier uses zbus 6.6 Builder::session().method_timeout(5s), block_on, urgency hint, critical expiry 0, normal/low -1; reconnects lazily after errors.",
     "CLI uses clap; disabled sources are filtered and active indices map back to config sources.",
     "--once uses direct delivery with retry so the process waits for the delivery/drop outcome; continuous mode uses the queue and worker.",
     "Watcher warnings are printed to stderr; --verbose prefixes them as tail-debug lines.",
@@ -67,8 +66,8 @@
     "Session-memory scripts fail on this host with Nix libc relocation errors; context-mode ctx_* tools and this state file are the working alternative."
   ],
   "next_actions": [
-    "Optional v0.2.x: reopen dropped log after external rotation.",
-    "Optional v0.3: packaging polish or additional features.",
-    "Monitor release downloads/issues."
+    "Commit/push review fixes and confirm CI.",
+    "Ask whether to tag v0.2.1 or keep fixes unreleased.",
+    "Optional: split notify module and add dropped-log rotation."
   ]
 }

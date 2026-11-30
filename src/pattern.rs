@@ -168,7 +168,16 @@ impl Template {
     }
 
     fn render(&self, line: &str, captures: &Captures<'_>) -> String {
-        let mut output = String::new();
+        let capacity = self
+            .segments
+            .iter()
+            .map(|segment| match segment {
+                Segment::Literal(value) => value.len(),
+                Segment::Line => line.len(),
+                Segment::Capture(_) => 16,
+            })
+            .sum();
+        let mut output = String::with_capacity(capacity);
         for segment in &self.segments {
             match segment {
                 Segment::Literal(value) => output.push_str(value),

@@ -35,7 +35,7 @@ A single-binary Rust daemon:
 4. Applies the source regex to each complete line.
 5. Applies per-source cooldown, then enqueues the event in a small bounded
    in-memory queue.
-6. A dedicated worker sends freedesktop notifications through zbus 6.5, with
+6. A dedicated worker sends freedesktop notifications through zbus 6.6, with
    urgency, template substitution, bounded retries, and a 5 s method timeout.
 7. Handles copytruncate and inode replacement.
 8. Keeps tailing, with truthful stderr logs, when no notification daemon exists.
@@ -76,7 +76,7 @@ point, not a hard dependency.
 | Log rotation edge cases | Medium | Lost or duplicated lines | Shrink reset, inode reopen, fixture tests. |
 | Regex matches sensitive log content and displays it | Low | Data exposure on screen or in dropped log | Document that bodies contain log lines; users can change templates; protect the dropped log. |
 | CI and release workflow unvalidated | Medium | Broken first release | Remote exists; run CI and a test tag before v0.1.0. |
-| zbus 6.5 API changes | Low | Backend adjustment | Pin the minor version; the async API and `block_on` are the integration point. |
+| zbus 6.6 API changes | Low | Backend adjustment | Pin the minor version; the async API and `block_on` are the integration point. |
 
 ## Out of Scope (v1)
 

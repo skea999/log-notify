@@ -1,4 +1,4 @@
-# ADR-0004: zbus 6.5 notification backend
+# ADR-0004: zbus 6.6 notification backend
 
 ## Status
 
@@ -8,7 +8,7 @@ Accepted — 2026-11-26. Deciders: project owner, implementation agent.
 
 Notifications must reach any freedesktop notification daemon on Wayland or X11.
 The source spec recommends zbus, a pure-Rust D-Bus client with no libdbus C
-dependency. The current stable release is zbus 6.5. zbus 6 removed the 5.x
+dependency. The current stable release is zbus 6.6. zbus 6 removed the 5.x
 blocking API, but provides `zbus::block_on` to drive the async API from
 synchronous code.
 
@@ -17,7 +17,7 @@ A dedicated notifier worker isolates the D-Bus call from the inotify loop.
 
 ## Decision
 
-We will use zbus 6.5.x with its async API inside a dedicated notifier worker
+We will use zbus 6.6.x with its async API inside a dedicated notifier worker
 thread. The worker drives each notification future with `zbus::block_on`; there
 is no async runtime in the daemon.
 
@@ -34,7 +34,7 @@ Queueing, retry policy, and dropped-event logging are ADR-0008.
 
 ## Options
 
-- **zbus 6.5 async API + `block_on` in a worker** — Selected. Current release,
+- **zbus 6.6 async API + `block_on` in a worker** — Selected. Current release,
   no async runtime, D-Bus isolated from tailing.
 - **zbus 5.x blocking API** — Rejected. Older major and known upgrade debt; its
   blocking API is gone in 6.x.
@@ -53,4 +53,4 @@ Queueing, retry policy, and dropped-event logging are ADR-0008.
   remains the integration point.
 - The worker may retry a call whose reply was lost; a duplicate notification is
   possible. For a security notifier, duplicate is preferable to silent loss.
-- zbus 6.5 is the latest stable major. Upgrades stay within the async API.
+- zbus 6.6 is the latest stable major. Upgrades stay within the async API.

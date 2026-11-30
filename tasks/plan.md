@@ -24,7 +24,7 @@ Documentation initialization is complete. No Rust code exists yet.
   edition 2024, single binary, synchronous main loop, Linux only.
 - [ADR-0003](../docs/decisions/0003-read-only-log-relay.md): read logs only, no
   native hooks, no replay or persistence.
-- [ADR-0004](../docs/decisions/0004-zbus-notification-backend.md): zbus 6.5
+- [ADR-0004](../docs/decisions/0004-zbus-notification-backend.md): zbus 6.6
   async API driven by `zbus::block_on` in a dedicated worker; 5 s method
   timeout; urgency mapping.
 - [ADR-0005](../docs/decisions/0005-toml-config-fail-loud.md): TOML with serde;
@@ -45,7 +45,7 @@ Proposed dependency set, to confirm at scaffold time with Context7 and
 | Config | `serde`, `toml` 1.x | Reject unknown fields; use `toml::Spanned` for line/column in semantic errors. |
 | Matching | `regex` 1.x | Linear-time engine; compile at startup. |
 | File events | `inotify` 0.11.x | Direct, Linux-only, precise control. |
-| D-Bus | `zbus` 6.5.x | Async API; `zbus::block_on` in the worker; `method_timeout`. |
+| D-Bus | `zbus` 6.6.x | Async API; `zbus::block_on` in the worker; `method_timeout`. |
 | Signals | `signal-hook` 0.4.x | SIGTERM, SIGINT; SIGHUP ignored. |
 | Lock | `rustix` | Advisory `flock` on the runtime path. |
 | Timestamps | `time` | Dropped-event log timestamps. |
@@ -134,7 +134,7 @@ No async runtime. No network dependency.
 | Missing or unreadable sources | High | Warn and watch nearest ancestor for missing; fail loud on permissions |
 | inotify edge cases on rename and delete | High | Test copytruncate, rename, delete/recreate, inode replacement |
 | Non-UTF-8 log content | Medium | Lossy conversion; fixture test |
-| zbus 6.5 API changes | Low | Pin minor version; async API + `block_on` is the boundary |
+| zbus 6.6 API changes | Low | Pin minor version; async API + `block_on` is the boundary |
 | Notification call blocks worker | Medium | 5 s method timeout, bounded retries, bounded queue |
 | CI policy conflict | Medium | Run the GitHub Actions job inside a Rust container |
 | Default config paths absent on dev hosts | Medium | Use fixture paths for tests; never point tests at system logs |

@@ -100,6 +100,19 @@ fn copytruncate_resets_and_reads_new_content() {
 }
 
 #[test]
+fn truncate_and_refill_past_old_offset_resets() {
+    let dir = TestDir::new("watch");
+    let (path, mut watcher) = ready_watcher(&dir);
+    first_line(&mut watcher, &path);
+
+    fs::write(&path, b"replacement-line\n").expect("replace content");
+    expect_line(
+        watcher.wait().expect("replacement content"),
+        "replacement-line",
+    );
+}
+
+#[test]
 fn inode_replacement_reopens_at_end() {
     let dir = TestDir::new("watch");
     let (path, mut watcher) = ready_watcher(&dir);
@@ -109,6 +122,22 @@ fn inode_replacement_reopens_at_end() {
     fs::write(&replacement, b"new\n").expect("create replacement");
     fs::rename(&replacement, &path).expect("replace file");
     assert_eq!(watcher.wait().expect("replacement event"), Wake::Idle);
+
+    append(&path, b"two\n");
+    expect_line(watcher.wait().expect("line after replacement"), "two");
+}
+
+#[test]
+fn inode_replacement_drains_unread_old_lines() {
+    let dir = TestDir::new("watch");
+    let (path, mut watcher) = ready_watcher(&dir);
+    first_line(&mut watcher, &path);
+
+    append(&path, b"old-tail\n");
+    let replacement = dir.file("replacement.log");
+    fs::write(&replacement, b"new\n").expect("create replacement");
+    fs::rename(&replacement, &path).expect("replace file");
+    expect_line(watcher.wait().expect("drain old inode"), "old-tail");
 
     append(&path, b"two\n");
     expect_line(watcher.wait().expect("line after replacement"), "two");
