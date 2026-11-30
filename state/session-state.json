@@ -1,10 +1,10 @@
 {
   "goal": "log-notify v0.1: Rust daemon that tails configured log files, matches per-source regexes, and emits freedesktop notifications through D-Bus with reliable bounded delivery.",
-  "status": "service-files-added-on-main-patch-release-pending",
+  "status": "service-files-pushed-ci-green-v0.2.1-pending",
   "active_goals": [
     "v0.2.0 released 2026-11-30.",
     "Post-release review fixes and notify split are on main (cee2bab).",
-    "User-session service files for systemd, dinit, and OpenRC added under packaging/; full containerized verify passes."
+    "User-session service files for systemd, dinit, and OpenRC pushed in e57d27c; CI 46527988191 green."
   ],
   "decisions": [
     "Rust stable, edition 2024, single binary, Linux only, synchronous main loop, inotify-driven with no polling.",
@@ -71,7 +71,6 @@
     "Session-memory scripts fail on this host with Nix libc relocation errors; context-mode ctx_* tools and this state file are the working alternative."
   ],
   "next_actions": [
-    "Commit and push service packaging; confirm CI.",
     "Ask whether to tag v0.2.1 with review hardening and service files."
   ]
 }
