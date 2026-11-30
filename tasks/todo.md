@@ -463,3 +463,12 @@ bus. The release tarball includes them.
 `docs/architecture.md`.
 
 **Estimated scope:** Small (service files and docs).
+
+## v0.2.1 patch release
+
+- [x] Review hardening and notify split on `main`.
+- [x] User-session service files for systemd, dinit, and OpenRC.
+- [x] Release tarball includes `packaging/`.
+- [x] Log access documentation uses a dedicated group or per-file ACL.
+- [x] Bump `Cargo.toml`/`Cargo.lock` to `0.2.1`.
+- [x] Tag `v0.2.1`; release job builds the tarball and pins the flake.

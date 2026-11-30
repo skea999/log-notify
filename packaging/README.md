@@ -40,31 +40,71 @@ Inspect the owner, group, and mode first:
 stat -c '%A %U:%G %n' /var/log/audit/audit.log
 ```
 
-Prefer group read access. Add the user to the group that owns the log, then log
-out and back in so the user manager and session get the new group:
+Prefer a dedicated group assigned only to the selected files. Do not add the
+user to `adm`, `audit`, or another broad log group: that exposes every file in
+the group.
+
+Create one group for the service:
 
 ```bash
-sudo usermod -aG audit alice
+sudo groupadd -r log-notify
+sudo usermod -aG log-notify alice
 ```
 
-Group names vary by distribution and service. Use the group shown by `stat`,
-for example `adm`, `audit`, or `clamav`. Do not chmod logs to world-readable and
-do not run `log-notify` as root.
-
-A one-user ACL also works, but logrotate must preserve it on new files:
+Then assign only the required files:
 
 ```bash
-sudo setfacl -m u:alice:r /var/log/fail2ban.log
+sudo chgrp log-notify /var/log/audit/audit.log
+sudo chmod 0640 /var/log/audit/audit.log
 ```
+
+The directory also needs group read and execute, for path traversal and for the
+inotify watch:
+
+```bash
+sudo chgrp log-notify /var/log/audit
+sudo chmod 0750 /var/log/audit
+```
+
+Check the whole path:
+
+```bash
+namei -l /var/log/audit/audit.log
+```
+
+This grants read only. It does not grant write or execute on the log file, and
+it does not expose other logs.
+
+A per-file ACL is narrower because it names one user, not a group. The directory
+still needs traversal and watch permission:
+
+```bash
+sudo setfacl -m u:alice:rx /var/log/audit
+sudo setfacl -m u:alice:r /var/log/audit/audit.log
+```
+
+An ACL applies to one user and one file. A dedicated group applies to every file
+assigned to that group. Use the group when several logs are involved and the
+same user may read all of them.
 
 If access cannot be granted, disable that source in the config with
 `enabled = false` and keep the rest. Do not start the service as root to work
 around the permission.
 
 When `logrotate` replaces a monitored log, its `create` mode and group must keep
-the service user's read access. For example, a log owned by `root:audit` needs
-`create 0640 root audit`. A rotation that produces mode `0600 root:root` makes
-the next open fail.
+the service user's read access. For a dedicated group:
+
+```text
+create 0640 root log-notify
+```
+
+A rotation that produces mode `0600 root:root` makes the next open fail. For
+producers that create their own logs, use their group setting, for example
+auditd's `log_group`.
+
+If the desktop user must not read the raw logs at all, a user-session service
+cannot satisfy that requirement. That case needs a privileged reader and an
+unprivileged notifier, which is a separate design, not a packaging option.
 
 ## systemd user unit
 

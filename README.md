@@ -9,9 +9,8 @@ desktop notifications.
 security control: it reads logs, reports matches, and keeps running when the
 desktop notification service is absent.
 
-**Status:** v0.2.0 released on 2026-11-30. Post-release review hardening is on
-`main`; `v0.2.1` pending. Release assets:
-[`v0.2.0`](https://github.com/skea999/log-notify/releases/tag/v0.2.0).
+**Status:** v0.2.1 released on 2026-12-01. Release assets:
+[`v0.2.1`](https://github.com/skea999/log-notify/releases/tag/v0.2.1).
 
 ## Overview
 
