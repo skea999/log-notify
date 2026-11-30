@@ -1,7 +1,7 @@
 # Tasks — log-notify
 
-**Milestone**: v0.1.0 released 2026-11-27
-**Updated**: 2026-11-27
+**Milestone**: v0.2.0 released 2026-11-30
+**Updated**: 2026-11-30
 
 Canonical task list: [`tasks/todo.md`](../tasks/todo.md).
 Implementation plan: [`tasks/plan.md`](../tasks/plan.md).
@@ -37,7 +37,7 @@ None.
 ## v0.2
 
 See [`tasks/v0.2.md`](../tasks/v0.2.md). SIGHUP reload and per-source
-`replaces_id` are implemented on `main`; `v0.2.0` release pending.
+`replaces_id` released in `v0.2.0`.
 
 ## Backlog
 

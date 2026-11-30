@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file (Keep a Changelo
 
 ## [0.2.0] — 2026-11-30
 
+### Release
+
+- Tag `v0.2.0` published: static musl tarball + sha256 and Nix flake source + sha256.
+- Tag CI `46476421470` green: verify, release, and Nix jobs.
+- `nix/binary.nix` pinned on main by commit `92f9b83`.
+
 ### Added
 
 - SIGHUP config reload: reload pipe in the existing `poll` set, revalidation, old config kept on error, offset-preserving watcher reconfigure, worker/queue rebuild, cooldown window updates.

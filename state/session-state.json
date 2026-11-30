@@ -1,10 +1,11 @@
 {
   "goal": "log-notify v0.1: Rust daemon that tails configured log files, matches per-source regexes, and emits freedesktop notifications through D-Bus with reliable bounded delivery.",
-  "status": "v0.2-features-implemented",
+  "status": "v0.2.0-released",
   "active_goals": [
     "v0.1.0 released 2026-11-27.",
-    "v0.2 SIGHUP reload and per-source replaces_id implemented on main.",
-    "v0.2.0 release pending: version bump, changelog cut, tag."
+    "v0.2.0 released 2026-11-30: SIGHUP reload + per-source replaces_id.",
+    "Release assets: static musl tarball + sha256, flake source + sha256.",
+    "Tag CI 46476421470 green; nix pin commit 92f9b83; flake build verified."
   ],
   "decisions": [
     "Rust stable, edition 2024, single binary, Linux only, synchronous main loop, inotify-driven with no polling.",
@@ -66,8 +67,8 @@
     "Session-memory scripts fail on this host with Nix libc relocation errors; context-mode ctx_* tools and this state file are the working alternative."
   ],
   "next_actions": [
-    "Bump Cargo.toml to 0.2.0 and cut CHANGELOG 0.2.0.",
-    "Tag v0.2.0 after approval; release job builds tarball and pins flake.",
-    "Optional: reopen dropped log after external rotation."
+    "Optional v0.2.x: reopen dropped log after external rotation.",
+    "Optional v0.3: packaging polish or additional features.",
+    "Monitor release downloads/issues."
   ]
 }

@@ -9,8 +9,7 @@ D-Bus `org.freedesktop.Notifications` via zbus 6.5. TOML config, Rust `regex`
 patterns. Main loop never calls D-Bus; a bounded queue and a dedicated notifier
 worker isolate delivery.
 
-**State:** v0.1.0 released (2026-11-27); v0.2 SIGHUP reload and per-source
-`replaces_id` implemented on `main`; v0.2.0 release pending.
+**State:** v0.2.0 released (2026-11-30); binary and flake assets published.
 Canonical work list: `tasks/todo.md`.
 
 ## Project Structure
