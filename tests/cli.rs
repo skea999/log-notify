@@ -137,6 +137,25 @@ fn sigterm_exits_cleanly() {
 }
 
 #[test]
+fn sighup_reloads_config() {
+    let dir = TestDir::new("cli");
+    let (config, log) = config_for(&dir, "OLD$");
+    let child = spawn_notify(&dir, &config, &["--dry-run", "--once"]);
+
+    thread::sleep(Duration::from_millis(750));
+    let text = fs::read_to_string(&config).expect("read config");
+    fs::write(&config, text.replace("OLD$", "NEW$")).expect("rewrite config");
+    let pid = Pid::from_child(&child);
+    kill_process(pid, Signal::HUP).expect("send SIGHUP");
+    thread::sleep(Duration::from_millis(500));
+    append(&log, b"NEW\n");
+
+    let (status, stdout, stderr) = wait_with_timeout(child, Duration::from_secs(10));
+    assert!(status.success(), "{stderr}");
+    assert!(stdout.contains("NEW"), "{stdout}");
+}
+
+#[test]
 fn second_instance_fails() {
     let dir = TestDir::new("cli");
     let (config, _log) = config_for(&dir, "FOUND$");

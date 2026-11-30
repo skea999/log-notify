@@ -9,7 +9,9 @@ desktop notifications.
 security control: it reads logs, reports matches, and keeps running when the
 desktop notification service is absent.
 
-**Status:** v0.1.0 released on 2026-11-27. CI is green. Release assets:
+**Status:** v0.1.0 released on 2026-11-27. v0.2 SIGHUP reload and
+per-source `replaces_id` reuse are implemented on `main`; v0.2.0 release pending.
+Release assets:
 [`v0.1.0`](https://github.com/skea999/log-notify/releases/tag/v0.1.0).
 
 ## Overview
@@ -225,8 +227,10 @@ General fields:
 | `normal` | `1` | daemon default (`expire_timeout = -1`) |
 | `critical` | `2` | never expire (`expire_timeout = 0`) |
 
-The notification `app_name` is `log-notify`. v0.1 uses `replaces_id = 0`; per-source
-reuse so a burst does not stack windows is v0.2 polish.
+The notification `app_name` is `log-notify`. The worker remembers the
+notification ID for each source and reuses it, so a later event from the same
+source updates the existing window instead of stacking a new one. The ID resets
+after a delivery failure or when the source is removed.
 
 ## Runtime behavior
 
@@ -256,8 +260,9 @@ reuse so a burst does not stack windows is v0.2 polish.
 - **Single instance.** An advisory lock at
   `$XDG_RUNTIME_DIR/log-notify.lock`; a second instance exits with an error.
 - **Shutdown.** SIGTERM or SIGINT closes watchers and exits 0.
-- **Config reload.** SIGHUP reload is deferred to v0.2. v0.1 requires a restart
-  after a config change.
+- **Config reload.** SIGHUP re-reads and validates the config. An invalid config
+  keeps the old one and logs the error. Valid changes apply without a restart;
+  offsets are preserved for unchanged sources.
 - **Logging.** One truthful line per event to stderr. `--verbose` adds tail-debug
   lines. Dropped events also go to the dropped-event log. Do not rely on process
   exit codes for outcome signaling; service managers may swallow them.

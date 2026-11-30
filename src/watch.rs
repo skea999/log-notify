@@ -34,6 +34,8 @@ pub enum Wake {
     Lines(Vec<TailedLine>),
     /// An event was processed but produced no complete line.
     Idle,
+    /// SIGHUP requested a config reload.
+    Reload,
     /// Shutdown was requested.
     Shutdown,
 }
@@ -46,6 +48,19 @@ pub struct ShutdownHandle {
 
 impl ShutdownHandle {
     /// Request shutdown. Best effort; repeated calls are harmless.
+    pub fn trigger(&self) {
+        let _ = rustix::io::write(&*self.writer, &[1]);
+    }
+}
+
+/// Handle that requests a config reload.
+#[derive(Debug, Clone)]
+pub struct ReloadHandle {
+    writer: Arc<OwnedFd>,
+}
+
+impl ReloadHandle {
+    /// Request reload. Best effort; repeated calls are harmless.
     pub fn trigger(&self) {
         let _ = rustix::io::write(&*self.writer, &[1]);
     }
@@ -67,6 +82,8 @@ pub struct Watcher {
     warnings: Vec<String>,
     shutdown_reader: OwnedFd,
     shutdown_writer: Arc<OwnedFd>,
+    reload_reader: OwnedFd,
+    reload_writer: Arc<OwnedFd>,
     line_cap: usize,
 }
 
@@ -79,6 +96,8 @@ impl Watcher {
         let inotify = Inotify::init().map_err(inotify_error)?;
         let (shutdown_reader, shutdown_writer) =
             pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK).map_err(errno_error)?;
+        let (reload_reader, reload_writer) =
+            pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK).map_err(errno_error)?;
 
         let mut watcher = Self {
             inotify,
@@ -87,6 +106,8 @@ impl Watcher {
             warnings: Vec::new(),
             shutdown_reader,
             shutdown_writer: Arc::new(shutdown_writer),
+            reload_reader,
+            reload_writer: Arc::new(reload_writer),
             line_cap,
         };
 
@@ -108,6 +129,14 @@ impl Watcher {
         }
     }
 
+    /// Clone a handle that wakes [`Watcher::wait`] and returns [`Wake::Reload`].
+    #[must_use]
+    pub fn reload_handle(&self) -> ReloadHandle {
+        ReloadHandle {
+            writer: Arc::clone(&self.reload_writer),
+        }
+    }
+
     /// Take accumulated warnings for the caller to log.
     pub fn take_warnings(&mut self) -> Vec<String> {
         std::mem::take(&mut self.warnings)
@@ -116,10 +145,14 @@ impl Watcher {
     /// Block until a file event produces lines or shutdown is requested.
     pub fn wait(&mut self) -> Result<Wake, TailError> {
         loop {
-            let (inotify_ready, shutdown_ready) = self.poll()?;
+            let (inotify_ready, shutdown_ready, reload_ready) = self.poll()?;
             if shutdown_ready {
                 self.drain_shutdown()?;
                 return Ok(Wake::Shutdown);
+            }
+            if reload_ready {
+                self.drain_reload()?;
+                return Ok(Wake::Reload);
             }
             if !inotify_ready {
                 continue;
@@ -160,17 +193,7 @@ impl Watcher {
     }
 
     fn add_source(&mut self, path: &Path) -> Result<(), TailError> {
-        let tailer = match Tailer::open(path, self.line_cap) {
-            Ok(tailer) => Some(tailer),
-            Err(TailError::Open { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
-                self.warnings.push(format!(
-                    "source {} not found; watching nearest ancestor",
-                    path.display()
-                ));
-                None
-            }
-            Err(error) => return Err(error),
-        };
+        let tailer = open_tailer(path, self.line_cap, &mut self.warnings, true)?;
         self.sources.push(SourceState {
             path: path.to_path_buf(),
             tailer,
@@ -178,36 +201,72 @@ impl Watcher {
         Ok(())
     }
 
-    fn poll(&self) -> Result<(bool, bool), TailError> {
+    fn poll(&self) -> Result<(bool, bool, bool), TailError> {
         let inotify_fd = self.inotify.as_fd();
         let shutdown_fd = self.shutdown_reader.as_fd();
+        let reload_fd = self.reload_reader.as_fd();
         let mut fds = [
             PollFd::new(&inotify_fd, PollFlags::IN),
             PollFd::new(&shutdown_fd, PollFlags::IN),
+            PollFd::new(&reload_fd, PollFlags::IN),
         ];
         let ready = match poll(&mut fds, None) {
             Ok(ready) => ready,
-            Err(rustix::io::Errno::INTR) => return Ok((false, false)),
+            Err(rustix::io::Errno::INTR) => return Ok((false, false, false)),
             Err(error) => return Err(errno_error(error)),
         };
         if ready == 0 {
-            return Ok((false, false));
+            return Ok((false, false, false));
         }
-        let [inotify_poll, shutdown_poll] = fds;
+        let [inotify_poll, shutdown_poll, reload_poll] = fds;
         Ok((
             inotify_poll.revents().contains(PollFlags::IN),
             shutdown_poll.revents().contains(PollFlags::IN),
+            reload_poll.revents().contains(PollFlags::IN),
         ))
     }
 
     fn drain_shutdown(&self) -> Result<(), TailError> {
-        let mut buffer = [0_u8; 16];
-        loop {
-            match rustix::io::read(&self.shutdown_reader, &mut buffer) {
-                Ok(0) | Err(rustix::io::Errno::AGAIN) => return Ok(()),
-                Ok(_) => {}
-                Err(error) => return Err(errno_error(error)),
+        drain_pipe(&self.shutdown_reader)
+    }
+
+    fn drain_reload(&self) -> Result<(), TailError> {
+        drain_pipe(&self.reload_reader)
+    }
+
+    /// Replace the source list, preserving offsets for paths that remain.
+    pub fn reconfigure(&mut self, paths: &[PathBuf], line_cap: usize) {
+        let old = std::mem::take(&mut self.sources);
+        let mut existing: HashMap<PathBuf, SourceState> = old
+            .into_iter()
+            .map(|source| (source.path.clone(), source))
+            .collect();
+
+        let mut sources = Vec::with_capacity(paths.len());
+        for path in paths {
+            if let Some(mut source) = existing.remove(path) {
+                if let Some(tailer) = source.tailer.as_mut() {
+                    tailer.set_line_cap(line_cap);
+                }
+                sources.push(source);
+            } else {
+                let tailer = open_tailer(path, line_cap, &mut self.warnings, false).unwrap_or(None);
+                sources.push(SourceState {
+                    path: path.clone(),
+                    tailer,
+                });
             }
+        }
+
+        self.sources = sources;
+        self.line_cap = line_cap;
+
+        let watches = std::mem::take(&mut self.dir_watches);
+        for (_, watch) in watches {
+            let _ = self.inotify.watches().remove(watch);
+        }
+        for index in 0..self.sources.len() {
+            self.ensure_watch(index);
         }
     }
 
@@ -327,6 +386,40 @@ impl Watcher {
         self.warnings.extend(warnings);
         if needs_watch {
             self.ensure_watch(index);
+        }
+    }
+}
+
+fn open_tailer(
+    path: &Path,
+    line_cap: usize,
+    warnings: &mut Vec<String>,
+    fatal: bool,
+) -> Result<Option<Tailer>, TailError> {
+    match Tailer::open(path, line_cap) {
+        Ok(tailer) => Ok(Some(tailer)),
+        Err(TailError::Open { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+            warnings.push(format!(
+                "source {} not found; watching nearest ancestor",
+                path.display()
+            ));
+            Ok(None)
+        }
+        Err(error) if fatal => Err(error),
+        Err(error) => {
+            warnings.push(format!("{error}"));
+            Ok(None)
+        }
+    }
+}
+
+fn drain_pipe(fd: &OwnedFd) -> Result<(), TailError> {
+    let mut buffer = [0_u8; 16];
+    loop {
+        match rustix::io::read(fd, &mut buffer) {
+            Ok(0) | Err(rustix::io::Errno::AGAIN) => return Ok(()),
+            Ok(_) => {}
+            Err(error) => return Err(errno_error(error)),
         }
     }
 }

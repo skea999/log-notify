@@ -1,11 +1,10 @@
 {
   "goal": "log-notify v0.1: Rust daemon that tails configured log files, matches per-source regexes, and emits freedesktop notifications through D-Bus with reliable bounded delivery.",
-  "status": "v0.1.0-released",
+  "status": "v0.2-features-implemented",
   "active_goals": [
     "v0.1.0 released 2026-11-27.",
-    "Tag run 46040580232 green: verify + release + nix.",
-    "Release assets: static musl tarball + sha256, flake source + sha256.",
-    "Nix pin commit 18acb9d on main; flake build verified inside Nix container."
+    "v0.2 SIGHUP reload and per-source replaces_id implemented on main.",
+    "v0.2.0 release pending: version bump, changelog cut, tag."
   ],
   "decisions": [
     "Rust stable, edition 2024, single binary, Linux only, synchronous main loop, inotify-driven with no polling.",
@@ -54,7 +53,10 @@
     "Fixture integration loads the shipped config and matches fail2ban, clamav, tracee, aide, auditd sample lines.",
     "Source behavior stays config-only; the only hardcoded log path in Rust is the dropped-event log default.",
     "Nix flake packages the pinned static musl tarball instead of building musl from source; nix/binary.nix is pinned by CI on tags.",
-    "CI nix job lints/evaluates on PR/main; on tags it verifies the release tarball, pins the flake, and attaches the flake source."
+    "CI nix job lints/evaluates on PR/main; on tags it verifies the release tarball, pins the flake, and attaches the flake source.",
+    "SIGHUP reload uses a reload pipe in the existing poll set; invalid config keeps the old one; offsets preserved for unchanged sources.",
+    "Per-source replaces_id stored in the worker; resets on transient failure or source removal.",
+    "Notifier trait now takes replaces_id and returns the assigned notification ID."
   ],
   "risks": [
     "Watcher warnings are not yet printed by a CLI; T10 must consume them.",
@@ -64,8 +66,8 @@
     "Session-memory scripts fail on this host with Nix libc relocation errors; context-mode ctx_* tools and this state file are the working alternative."
   ],
   "next_actions": [
-    "Optional v0.2: SIGHUP reload, replaces_id reuse, packaging polish.",
-    "Monitor release downloads/issues.",
-    "Keep local feature instrumentation and CI gates green."
+    "Bump Cargo.toml to 0.2.0 and cut CHANGELOG 0.2.0.",
+    "Tag v0.2.0 after approval; release job builds tarball and pins flake.",
+    "Optional: reopen dropped log after external rotation."
   ]
 }

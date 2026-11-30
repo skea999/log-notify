@@ -20,6 +20,14 @@ fn ready_watcher(dir: &TestDir) -> (PathBuf, Watcher) {
     (path, watcher)
 }
 
+fn two_sources(dir: &TestDir) -> (PathBuf, PathBuf) {
+    let first = dir.file("first.log");
+    let second = dir.file("second.log");
+    fs::write(&first, b"").expect("create first");
+    fs::write(&second, b"").expect("create second");
+    (first, second)
+}
+
 fn lines(wake: Wake) -> Vec<TailedLine> {
     match wake {
         Wake::Lines(lines) => lines,
@@ -124,10 +132,7 @@ fn delete_and_recreate_recovers() {
 #[test]
 fn multiple_sources_keep_their_indices() {
     let dir = TestDir::new("watch");
-    let first = dir.file("first.log");
-    let second = dir.file("second.log");
-    fs::write(&first, b"").expect("create first");
-    fs::write(&second, b"").expect("create second");
+    let (first, second) = two_sources(&dir);
     let mut watcher = new_watcher(&[first.clone(), second.clone()]);
 
     append(&first, b"one\n");
@@ -152,4 +157,42 @@ fn shutdown_handle_wakes_the_watcher() {
     handle.trigger();
 
     assert_eq!(watcher.wait().expect("shutdown wake"), Wake::Shutdown);
+}
+
+#[test]
+fn reload_handle_wakes_the_watcher() {
+    let mut watcher = new_watcher(&[]);
+    let handle = watcher.reload_handle();
+
+    handle.trigger();
+
+    assert_eq!(watcher.wait().expect("reload wake"), Wake::Reload);
+}
+
+#[test]
+fn reconfigure_preserves_offsets_for_unchanged_sources() {
+    let dir = TestDir::new("watch");
+    let (path, mut watcher) = ready_watcher(&dir);
+    first_line(&mut watcher, &path);
+
+    watcher.reconfigure(std::slice::from_ref(&path), 8192);
+    append(&path, b"two\n");
+
+    expect_line(watcher.wait().expect("line after reload"), "two");
+}
+
+#[test]
+fn reconfigure_adds_a_new_source() {
+    let dir = TestDir::new("watch");
+    let (first, second) = two_sources(&dir);
+    let mut watcher = new_watcher(std::slice::from_ref(&first));
+
+    watcher.reconfigure(&[first, second.clone()], 8192);
+    append(&second, b"two\n");
+    let found = lines(watcher.wait().expect("new source line"));
+
+    assert!(found.contains(&TailedLine {
+        source: 1,
+        line: line("two", false),
+    }));
 }

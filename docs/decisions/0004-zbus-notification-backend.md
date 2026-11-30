@@ -22,7 +22,8 @@ thread. The worker drives each notification future with `zbus::block_on`; there
 is no async runtime in the daemon.
 
 - Call `org.freedesktop.Notifications.Notify` with `app_name = "log-notify"`.
-- `replaces_id = 0` in v0.1; per-source reuse is v0.2 polish.
+- `replaces_id` is `0` in v0.1; v0.2 reuses the per-source notification ID
+  (ADR-0010).
 - `urgency` hint: `low = 0`, `normal = 1`, `critical = 2`.
 - `expire_timeout`: `-1` for low/normal; `0` for critical (never expire).
 - Set `ConnectionBuilder::method_timeout` to 5 seconds so a missing reply cannot

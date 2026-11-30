@@ -1,6 +1,6 @@
 # PROJECT — log-notify
 
-**Status**: Released v0.1.0 (2026-11-27)
+**Status**: v0.1.0 released; v0.2 features implemented on `main`; v0.2.0 release pending
 **Stack**: Rust stable, Linux only; inotify + D-Bus
 
 ## Vision

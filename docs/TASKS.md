@@ -34,10 +34,14 @@ None.
 - [x] T14 — Release CI and musl artifact — 2026-11-27; tag `v0.1.0`, binary + flake assets
 - [x] Project initialization: docs, ADRs, plan, task list, state — 2026-11-26
 
+## v0.2
+
+See [`tasks/v0.2.md`](../tasks/v0.2.md). SIGHUP reload and per-source
+`replaces_id` are implemented on `main`; `v0.2.0` release pending.
+
 ## Backlog
 
-- SIGHUP config reload (v0.2)
-- Per-source `replaces_id` reuse (v0.2)
+- Reopen the dropped log after external rotation (v0.2 pending)
 - Packaging and user service integration (downstream, FeralOS repositories)
 
 ## Known Issues

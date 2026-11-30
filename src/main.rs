@@ -56,8 +56,8 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
-    let config = config::load_from(cli.config.as_deref())?;
-    let active: Vec<usize> = config
+    let mut config = config::load_from(cli.config.as_deref())?;
+    let mut active: Vec<usize> = config
         .sources
         .iter()
         .enumerate()
@@ -68,7 +68,7 @@ fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
         return Err("no enabled [[source]] entries".into());
     }
 
-    let paths: Vec<PathBuf> = active
+    let mut paths: Vec<PathBuf> = active
         .iter()
         .filter_map(|&index| config.sources.get(index))
         .map(|source| source.path.clone())
@@ -76,7 +76,7 @@ fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     let _lock = Lock::acquire_default()?;
     let mut watcher = Watcher::new(&paths, config.general.line_cap_bytes)?;
     install_signal_handlers(&watcher)?;
-    let dropped = Arc::new(DroppedLog::open(&config.general.dropped_log));
+    let mut dropped = Arc::new(DroppedLog::open(&config.general.dropped_log));
     let mut cooldowns = CooldownSet::new(
         active
             .iter()
@@ -96,6 +96,65 @@ fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
         match wake {
             Wake::Shutdown => break,
             Wake::Idle => {}
+            Wake::Reload => {
+                if cli.verbose {
+                    eprintln!("log-notify: reloading config");
+                }
+                match config::load_from(cli.config.as_deref()) {
+                    Ok(new_config) => {
+                        let new_active: Vec<usize> = new_config
+                            .sources
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, source)| source.enabled)
+                            .map(|(index, _)| index)
+                            .collect();
+                        if new_active.is_empty() {
+                            eprintln!("log-notify: reload rejected: no enabled sources");
+                            continue;
+                        }
+                        let new_paths: Vec<PathBuf> = new_active
+                            .iter()
+                            .filter_map(|&index| new_config.sources.get(index))
+                            .map(|source| source.path.clone())
+                            .collect();
+                        let same_paths = new_paths == paths;
+                        watcher.reconfigure(&new_paths, new_config.general.line_cap_bytes);
+                        if same_paths {
+                            cooldowns.update_windows(
+                                new_active
+                                    .iter()
+                                    .filter_map(|&index| new_config.sources.get(index))
+                                    .map(|source| source.cooldown_secs),
+                            );
+                        } else {
+                            cooldowns = CooldownSet::new(
+                                new_active
+                                    .iter()
+                                    .filter_map(|&index| new_config.sources.get(index))
+                                    .map(|source| source.cooldown_secs),
+                            );
+                        }
+
+                        if let Some((_, mut worker)) = server.take() {
+                            worker.shutdown();
+                        }
+                        let new_dropped =
+                            Arc::new(DroppedLog::open(&new_config.general.dropped_log));
+                        let new_server = start_worker(cli, &new_config, &new_active, &new_dropped);
+
+                        config = new_config;
+                        active = new_active;
+                        paths = new_paths;
+                        dropped = new_dropped;
+                        server = new_server;
+                        eprintln!("log-notify: config reloaded");
+                    }
+                    Err(error) => {
+                        eprintln!("log-notify: reload failed: {error}");
+                    }
+                }
+            }
             Wake::Lines(lines) => {
                 for tailed in lines {
                     let Some(event) = matched_event(&config, &active, &mut cooldowns, &tailed)
@@ -105,11 +164,17 @@ fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
                     log_event(&event);
 
                     if cli.dry_run {
-                        if let Err(error) = dry_run.notify(&event) {
+                        if let Err(error) = dry_run.notify(&event, 0) {
                             eprintln!("log-notify: dry-run failed: {error}");
                         }
                     } else if cli.once {
-                        notify::deliver_event(&mut zbus, dropped.as_ref(), &SystemSleep, event);
+                        let _ = notify::deliver_event(
+                            &mut zbus,
+                            dropped.as_ref(),
+                            &SystemSleep,
+                            event,
+                            0,
+                        );
                     } else if let Some((queue, _)) = server.as_ref() {
                         queue.push(event);
                     }
@@ -134,6 +199,7 @@ fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
 fn install_signal_handlers(watcher: &Watcher) -> Result<(), Box<dyn std::error::Error>> {
     let mut signals = Signals::new([SIGTERM, SIGINT, SIGHUP])?;
     let shutdown = watcher.shutdown_handle();
+    let reload = watcher.reload_handle();
     let _signal_thread = thread::spawn(move || {
         for signal in signals.forever() {
             match signal {
@@ -141,9 +207,7 @@ fn install_signal_handlers(watcher: &Watcher) -> Result<(), Box<dyn std::error::
                     shutdown.trigger();
                     return;
                 }
-                SIGHUP => {
-                    eprintln!("log-notify: SIGHUP ignored; restart to reload config");
-                }
+                SIGHUP => reload.trigger(),
                 _ => {}
             }
         }

@@ -13,14 +13,16 @@ use common::TestDir;
 use log_notify::config::Urgency;
 use log_notify::notify::{DroppedLog, EventQueue, NotificationEvent, NotifyError, Sleep, Worker};
 
+type Calls = Arc<Mutex<Vec<(usize, u32)>>>;
+
 struct FakeNotifier {
-    results: VecDeque<Result<(), NotifyError>>,
-    calls: Arc<Mutex<usize>>,
+    results: VecDeque<Result<u32, NotifyError>>,
+    calls: Calls,
 }
 
 impl FakeNotifier {
-    fn new(results: Vec<Result<(), NotifyError>>) -> (Self, Arc<Mutex<usize>>) {
-        let calls = Arc::new(Mutex::new(0));
+    fn new(results: Vec<Result<u32, NotifyError>>) -> (Self, Calls) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
         (
             Self {
                 results: results.into(),
@@ -32,9 +34,9 @@ impl FakeNotifier {
 }
 
 impl log_notify::notify::Notifier for FakeNotifier {
-    fn notify(&mut self, _event: &NotificationEvent) -> Result<(), NotifyError> {
-        *self.calls.lock().unwrap() += 1;
-        self.results.pop_front().unwrap_or(Ok(()))
+    fn notify(&mut self, event: &NotificationEvent, replaces_id: u32) -> Result<u32, NotifyError> {
+        self.calls.lock().unwrap().push((event.source, replaces_id));
+        self.results.pop_front().unwrap_or(Ok(0))
     }
 }
 
@@ -82,12 +84,12 @@ fn read_log(path: &PathBuf) -> String {
 type WorkerFixture = (
     Arc<EventQueue>,
     Worker,
-    Arc<Mutex<usize>>,
+    Calls,
     Arc<Mutex<Vec<Duration>>>,
     PathBuf,
 );
 
-fn spawn_worker(dir: &TestDir, results: Vec<Result<(), NotifyError>>) -> WorkerFixture {
+fn spawn_worker(dir: &TestDir, results: Vec<Result<u32, NotifyError>>) -> WorkerFixture {
     let (dropped, path) = dropped_log(dir);
     let queue = Arc::new(EventQueue::new(vec![4], Arc::clone(&dropped)));
     let (notifier, calls) = FakeNotifier::new(results);
@@ -144,13 +146,13 @@ fn worker_retries_transient_then_succeeds() {
     let dir = TestDir::new("notify");
     let (queue, mut worker, calls, sleeps, path) = spawn_worker(
         &dir,
-        vec![Err(NotifyError::Transient("temporary".to_owned())), Ok(())],
+        vec![Err(NotifyError::Transient("temporary".to_owned())), Ok(0)],
     );
 
     queue.push(event(0, "hello"));
     worker.shutdown();
 
-    assert_eq!(*calls.lock().unwrap(), 2);
+    assert_eq!(calls.lock().unwrap().len(), 2);
     assert_eq!(*sleeps.lock().unwrap(), vec![Duration::from_secs(1)]);
     assert!(read_log(&path).is_empty());
 }
@@ -171,7 +173,7 @@ fn worker_drops_after_retries_are_exhausted() {
     queue.push(event(0, "hello"));
     worker.shutdown();
 
-    assert_eq!(*calls.lock().unwrap(), 4);
+    assert_eq!(calls.lock().unwrap().len(), 4);
     assert_eq!(
         *sleeps.lock().unwrap(),
         vec![
@@ -195,10 +197,24 @@ fn worker_drops_missing_service_without_retry() {
     queue.push(event(0, "hello"));
     worker.shutdown();
 
-    assert_eq!(*calls.lock().unwrap(), 1);
+    assert_eq!(calls.lock().unwrap().len(), 1);
     assert!(sleeps.lock().unwrap().is_empty());
     let log = read_log(&path);
     assert!(log.contains("no_service"), "{log}");
+}
+
+#[test]
+fn worker_reuses_replaces_id_per_source() {
+    let dir = TestDir::new("notify");
+    let (queue, mut worker, calls, _sleeps, _path) =
+        spawn_worker(&dir, vec![Ok(10), Ok(11), Ok(12)]);
+
+    queue.push(event(0, "a"));
+    queue.push(event(0, "b"));
+    queue.push(event(0, "c"));
+    worker.shutdown();
+
+    assert_eq!(*calls.lock().unwrap(), vec![(0, 0), (0, 10), (0, 11)]);
 }
 
 #[test]
@@ -208,7 +224,7 @@ fn worker_shutdown_without_events_is_immediate() {
 
     worker.shutdown();
 
-    assert_eq!(*calls.lock().unwrap(), 0);
+    assert_eq!(calls.lock().unwrap().len(), 0);
     assert!(read_log(&path).is_empty());
     assert!(queue.is_empty());
 }

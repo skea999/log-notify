@@ -42,6 +42,11 @@ impl Cooldown {
         self.last_emitted = Some(now);
         true
     }
+
+    /// Change the window without discarding the last-emission state.
+    pub fn set_window(&mut self, seconds: u64) {
+        self.window = Duration::from_secs(seconds);
+    }
 }
 
 /// Cooldowns for every configured source, indexed like the source list.
@@ -64,5 +69,19 @@ impl CooldownSet {
         self.entries
             .get_mut(source)
             .is_some_and(|cooldown| cooldown.should_emit(now))
+    }
+
+    /// Update windows while keeping existing last-emission state.
+    ///
+    /// Call this only when the source order is unchanged.
+    pub fn update_windows(&mut self, seconds: impl IntoIterator<Item = u64>) {
+        let seconds: Vec<u64> = seconds.into_iter().collect();
+        self.entries.truncate(seconds.len());
+        for (entry, seconds) in self.entries.iter_mut().zip(&seconds) {
+            entry.set_window(*seconds);
+        }
+        for seconds in seconds.iter().skip(self.entries.len()) {
+            self.entries.push(Cooldown::from_secs(*seconds));
+        }
     }
 }

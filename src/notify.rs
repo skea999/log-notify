@@ -82,10 +82,11 @@ pub enum NotifyError {
     Transient(String),
 }
 
-/// Deliver one notification.
+/// Deliver one notification. Returns the notification ID assigned by the
+/// service, or `None` when the event was dropped.
 pub trait Notifier: Send {
-    /// Send the event. `NoService` is terminal; `Transient` is retried.
-    fn notify(&mut self, event: &NotificationEvent) -> Result<(), NotifyError>;
+    /// Send the event, replacing `replaces_id` when non-zero.
+    fn notify(&mut self, event: &NotificationEvent, replaces_id: u32) -> Result<u32, NotifyError>;
 }
 
 /// Sleep abstraction so retry tests never wait.
@@ -341,14 +342,14 @@ impl Drop for Worker {
 pub struct DryRunNotifier;
 
 impl Notifier for DryRunNotifier {
-    fn notify(&mut self, event: &NotificationEvent) -> Result<(), NotifyError> {
+    fn notify(&mut self, event: &NotificationEvent, _replaces_id: u32) -> Result<u32, NotifyError> {
         println!(
             "[{}] {}: {}",
             event.source_path.display(),
             event.summary,
             one_line(&event.body)
         );
-        Ok(())
+        Ok(0)
     }
 }
 
@@ -359,14 +360,14 @@ pub struct ZbusNotifier {
 }
 
 impl Notifier for ZbusNotifier {
-    fn notify(&mut self, event: &NotificationEvent) -> Result<(), NotifyError> {
+    fn notify(&mut self, event: &NotificationEvent, replaces_id: u32) -> Result<u32, NotifyError> {
         if self.connection.is_none() {
             self.connection = Some(connect()?);
         }
         let Some(connection) = self.connection.as_ref() else {
             return Err(NotifyError::NoService("session bus unavailable".to_owned()));
         };
-        let result = send(connection, event);
+        let result = send(connection, event, replaces_id);
         if result.is_err() {
             self.connection = None;
         }
@@ -404,14 +405,18 @@ fn connect() -> Result<zbus::Connection, NotifyError> {
     .map_err(|error| classify(&error))
 }
 
-fn send(connection: &zbus::Connection, event: &NotificationEvent) -> Result<(), NotifyError> {
+fn send(
+    connection: &zbus::Connection,
+    event: &NotificationEvent,
+    replaces_id: u32,
+) -> Result<u32, NotifyError> {
     let proxy =
         zbus::block_on(NotificationsProxy::new(connection)).map_err(|error| classify(&error))?;
     let mut hints = HashMap::new();
     hints.insert("urgency", Variant::U8(event.urgency.hint()));
     zbus::block_on(proxy.notify(
         "log-notify",
-        0,
+        replaces_id,
         "",
         &event.summary,
         &event.body,
@@ -419,8 +424,7 @@ fn send(connection: &zbus::Connection, event: &NotificationEvent) -> Result<(), 
         hints,
         event.urgency.expire_timeout(),
     ))
-    .map_err(|error| classify(&error))?;
-    Ok(())
+    .map_err(|error| classify(&error))
 }
 
 fn run_worker(
@@ -429,29 +433,44 @@ fn run_worker(
     dropped: &DroppedLog,
     sleeper: &dyn Sleep,
 ) {
+    let mut replaces: HashMap<usize, u32> = HashMap::new();
     while let Some(event) = queue.pop() {
-        deliver_event(notifier.as_mut(), dropped, sleeper, event);
+        let source = event.source;
+        let replaces_id = replaces.get(&source).copied().unwrap_or(0);
+        match deliver_event(notifier.as_mut(), dropped, sleeper, event, replaces_id) {
+            Some(id) => {
+                replaces.insert(source, id);
+            }
+            None => {
+                replaces.remove(&source);
+            }
+        }
     }
 }
 
 /// Deliver one event with the retry policy. Public for `--once`.
+///
+/// Returns the notification ID on success. A transient failure resets the
+/// replacement ID to zero before retrying.
 pub fn deliver_event(
     notifier: &mut dyn Notifier,
     dropped: &DroppedLog,
     sleeper: &dyn Sleep,
     event: NotificationEvent,
-) {
+    replaces_id: u32,
+) -> Option<u32> {
     let mut retry = 0;
+    let mut current_id = replaces_id;
     loop {
-        match notifier.notify(&event) {
-            Ok(()) => return,
+        match notifier.notify(&event, current_id) {
+            Ok(id) => return Some(id),
             Err(NotifyError::NoService(detail)) => {
                 dropped.log(&DroppedEvent {
                     event,
                     reason: DropReason::NoService,
                     detail: Some(detail),
                 });
-                return;
+                return None;
             }
             Err(NotifyError::Transient(detail)) => {
                 let Some(delay) = RETRY_DELAYS.get(retry) else {
@@ -460,8 +479,9 @@ pub fn deliver_event(
                         reason: DropReason::NotifyFailed,
                         detail: Some(detail),
                     });
-                    return;
+                    return None;
                 };
+                current_id = 0;
                 sleeper.sleep(*delay);
                 retry += 1;
             }

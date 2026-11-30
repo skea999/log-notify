@@ -178,6 +178,18 @@ impl Tailer {
         Ok(())
     }
 
+    /// Update the line cap without losing the current offset.
+    pub fn set_line_cap(&mut self, line_cap: usize) {
+        if line_cap == 0 {
+            return;
+        }
+        self.line_cap = line_cap;
+        if self.partial.len() > line_cap {
+            self.partial.truncate(line_cap);
+            self.discarding = true;
+        }
+    }
+
     fn feed(&mut self, byte: u8, lines: &mut Vec<Line>) {
         if byte == b'\n' {
             let partial = std::mem::take(&mut self.partial);

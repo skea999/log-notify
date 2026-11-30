@@ -3,6 +3,7 @@
 ## Status
 
 Accepted — 2026-11-26. Deciders: project owner, implementation agent.
+Implemented in v0.2 by ADR-0009.
 
 ## Context
 

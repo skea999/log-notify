@@ -2,6 +2,22 @@
 
 All notable changes to this project are documented in this file (Keep a Changelog format, newest first). Policy: `.opencode/rules/workflow.md`.
 
+## [Unreleased] — 2026-11-30
+
+### Added
+
+- SIGHUP config reload: reload pipe in the existing `poll` set, revalidation, old config kept on error, offset-preserving watcher reconfigure, worker/queue rebuild, cooldown window updates.
+- Per-source `replaces_id` reuse: worker remembers the notification ID per source, updates the existing window, resets on transient failure or source removal.
+
+### Changed
+
+- Watcher gains `Wake::Reload`, `ReloadHandle`, and `reconfigure`; `Tailer` can update the line cap without losing the offset.
+- `Notifier::notify` now takes `replaces_id` and returns the assigned notification ID.
+
+### Tests
+
+- 6 CLI tests (including SIGHUP reload), 11 watcher tests, 7 cooldown tests, 7 notify tests.
+
 ## [0.1.0] — 2026-11-27
 
 ### Release

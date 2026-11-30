@@ -59,3 +59,16 @@ fn unknown_source_is_suppressed() {
 
     assert!(!set.should_emit(1, now));
 }
+
+#[test]
+fn update_windows_preserves_last_emission() {
+    let start = Instant::now();
+    let mut set = CooldownSet::new([60]);
+    assert!(set.should_emit(0, start));
+
+    set.update_windows([60]);
+    assert!(!set.should_emit(0, start + Duration::from_secs(1)));
+
+    set.update_windows([0]);
+    assert!(set.should_emit(0, start + Duration::from_secs(1)));
+}

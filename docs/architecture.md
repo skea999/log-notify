@@ -205,7 +205,9 @@ Per-source, monotonic clock, no persistence.
 - `ConnectionBuilder::method_timeout` is 5 seconds.
 - Call `org.freedesktop.Notifications.Notify` with:
   - `app_name = "log-notify"`
-  - `replaces_id = 0` in v0.1; per-source reuse is v0.2 polish
+  - `replaces_id` is the source's previous notification ID; it updates the
+    existing window instead of stacking a new one. It resets to `0` after a
+    transient failure or when the source is removed.
   - `app_icon = ""`
   - `summary` and `body` from the source templates
   - no actions
@@ -253,7 +255,7 @@ Per-source, monotonic clock, no persistence.
 | Dropped log unwritable | Warn once, fall back to stderr | Decided |
 | Second instance | Exit non-zero | Decided |
 | SIGTERM / SIGINT | Close watchers, stop worker, exit 0 | Decided |
-| SIGHUP | Ignored in v0.1; reload in v0.2 | Deferred |
+| SIGHUP | Reload config; invalid config keeps the old one | Decided |
 
 There are no open behavior questions for v0.1.
 
@@ -304,9 +306,7 @@ tests deterministic. CI runs `cargo fmt --check`, `cargo clippy -- -D warnings`,
 
 ## 13. Future work
 
-- v0.2: SIGHUP reload with validation; keep the old config on failure.
-- v0.2: per-source `replaces_id` reuse to avoid stacked windows.
-- v0.2: reopen the dropped log on SIGHUP or rotation.
-- v0.2: packaging polish.
+- v0.2 (done): SIGHUP reload with validation; per-source `replaces_id` reuse.
+- v0.2 pending: reopen the dropped log after external rotation; packaging polish.
 - Downstream: FeralOS aports package and user dinit unit.
 - Not planned: durable spool or replay.
