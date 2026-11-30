@@ -1,0 +1,37 @@
+[Unit]
+Description=log-notify log watcher and notification daemon
+Documentation=https://github.com/skea999/log-notify
+# Session bus must be reachable: notifications use org.freedesktop.Notifications.
+After=dbus.socket dbus.service
+Wants=dbus.socket
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/log-notify
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=5
+
+# The daemon reads logs and writes only the dropped-event log. It never
+# rotates, truncates, or deletes files.
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=default.target

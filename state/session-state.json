@@ -1,10 +1,10 @@
 {
   "goal": "log-notify v0.1: Rust daemon that tails configured log files, matches per-source regexes, and emits freedesktop notifications through D-Bus with reliable bounded delivery.",
-  "status": "v0.2.0-released-review-fixes-on-main",
+  "status": "service-files-added-on-main-patch-release-pending",
   "active_goals": [
     "v0.2.0 released 2026-11-30.",
-    "Post-release review fixes implemented: Runtime extraction, bounded reads, fingerprint rotation, old-inode drain, config collision validation, cancellation-aware shutdown, worker reuse on reload, dependency trimming.",
-    "Review fixes are on main; patch release pending."
+    "Post-release review fixes and notify split are on main (cee2bab).",
+    "User-session service files for systemd, dinit, and OpenRC added under packaging/; full containerized verify passes."
   ],
   "decisions": [
     "Rust stable, edition 2024, single binary, Linux only, synchronous main loop, inotify-driven with no polling.",
@@ -57,7 +57,11 @@
     "SIGHUP reload uses a reload pipe in the existing poll set; invalid config keeps the old one; offsets preserved for unchanged sources.",
     "Per-source replaces_id stored in the worker; resets on transient failure or source removal.",
     "Notifier trait now takes replaces_id and returns the assigned notification ID.",
-    "Log rotation is external: logrotate or the service manager owns it for monitored logs and the dropped-event log. The daemon only appends and reacts to copytruncate/inode changes."
+    "Log rotation is external: logrotate or the service manager owns it for monitored logs and the dropped-event log. The daemon only appends and reacts to copytruncate/inode changes.",
+    "Service files are user-session units only. systemd uses default.target; dinit uses log-notify.user with depends-on dbus.user; OpenRC uses the OpenRC user-service directories and need dbus.",
+    "OpenRC user services install under /etc/user/init.d (or per-user ${XDG_CONFIG_HOME}/rc/init.d) and enable with rc-update --user; they are never root /etc/init.d services.",
+    "Service files run the default config lookup and do not pass --config. A user-writable general.dropped_log must be configured explicitly, otherwise the daemon uses the stderr fallback captured by the service manager.",
+    "Release tarball includes packaging/; the static gate shellchecks the OpenRC script; CI release smoke asserts the service files are present."
   ],
   "risks": [
     "Watcher warnings are not yet printed by a CLI; T10 must consume them.",
@@ -67,7 +71,7 @@
     "Session-memory scripts fail on this host with Nix libc relocation errors; context-mode ctx_* tools and this state file are the working alternative."
   ],
   "next_actions": [
-    "Commit/push review fixes and confirm CI.",
-    "Ask whether to tag v0.2.1 or keep fixes unreleased."
+    "Commit and push service packaging; confirm CI.",
+    "Ask whether to tag v0.2.1 with review hardening and service files."
   ]
 }

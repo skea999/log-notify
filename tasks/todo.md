@@ -431,3 +431,35 @@ packages the pinned tarball. Keep the same quality gates as CI.
 - [x] Queue overflow and failed delivery drops are logged.
 - [x] Adding or removing a source needs only a TOML edit.
 - [x] Human review and approval before tagging v0.1.0.
+
+## Post-release packaging
+
+### Task 15: User-session service files
+
+**Description:** Ship installable user-session service definitions for systemd,
+dinit, and OpenRC. All three run as the logged-in user and depend on the session
+bus. The release tarball includes them.
+
+**Acceptance criteria:**
+- [x] `packaging/systemd/user/log-notify.service` uses `default.target`.
+- [x] `packaging/dinit/log-notify.user` depends on `dbus.user`.
+- [x] `packaging/openrc/log-notify` uses OpenRC user-service paths and `need dbus`.
+- [x] `packaging/README.md` documents install, enable, config, and dropped-log
+      requirements.
+- [x] Release tarball includes `packaging/`.
+- [x] Static gate shellchecks and formatter-checks the OpenRC script.
+- [x] Documentation states user-session only and never a root system service.
+
+**Verification:**
+- [x] shellcheck and shfmt pass on the OpenRC script.
+- [x] markdownlint passes.
+- [x] package-release check lists the service files in the tarball.
+- [x] Full containerized verify passes.
+
+**Dependencies:** v0.2.0 release.
+
+**Files:** `packaging/`, `scripts/package-release.sh`,
+`scripts/static-check.sh`, `.github/workflows/ci.yml`, `README.md`,
+`docs/architecture.md`.
+
+**Estimated scope:** Small (service files and docs).

@@ -1,0 +1,36 @@
+#!/sbin/openrc-run
+# shellcheck shell=sh disable=SC2034
+# OpenRC user service: log-notify
+#
+# Install in the OpenRC user service directory:
+#   /etc/user/init.d/log-notify
+#
+# Enable it in the user default runlevel:
+#   rc-update --user add log-notify default
+#
+# This is a user-session service. It needs the session bus and a running
+# notification daemon; never install it as a root system service.
+umask 077
+
+description="log-notify log watcher and notification daemon"
+supervisor=supervise-daemon
+command="/usr/bin/log-notify"
+
+# Keep stderr (including the dropped-event stderr fallback) in a user-writable
+# file. The default dropped log is /var/log/log-notify.log, which a user
+# service normally cannot write.
+output_log="${XDG_STATE_HOME:-${HOME}/.local/state}/log-notify/service.log"
+error_log="${output_log}"
+
+respawn_delay=2
+respawn_period=60
+respawn_max=3
+
+depend() {
+  need dbus
+}
+
+start_pre() {
+  mkdir -p "${output_log%/*}"
+  chmod 0700 "${output_log%/*}"
+}

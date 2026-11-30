@@ -43,6 +43,7 @@ mkdir -p "$PKG/bin" "$PKG/config"
 cp "$BIN" "$PKG/bin/"
 cp config/log-notify.toml "$PKG/config/"
 cp README.md LICENSE "$PKG/"
+cp -R packaging "$PKG/"
 
 tar czf "$RELEASE/$NAME" -C "$PKG" .
 (

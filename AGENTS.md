@@ -24,6 +24,7 @@ src/notify/          notification queue, worker, dropped log, zbus backend
 src/cooldown.rs      per-source rate limiting
 tests/               smoke, pattern, tail, cooldown, config tests
 config/              shipped default config
+packaging/           user-session service files for systemd, dinit, OpenRC
 ci/                  CI container image
 scripts/             test, static, docs, duplicate, release gates
 flake.nix            Nix package from the pinned release tarball
@@ -107,5 +108,6 @@ write host `/tmp` or outside the workspace. `artifacts/` is gitignored; only
   patterns; change config schema; change CI or release configuration.
 - **Never:** add native tool hooks; add notification replay or persistence;
   rotate, truncate, compress, or delete logs (logrotate owns that); write to
-  monitored logs; guess log patterns without real output; commit secrets; make
-  config errors silent; let a D-Bus call block tailing.
+  monitored logs; install service files as root system services; guess log
+  patterns without real output; commit secrets; make config errors silent; let a
+  D-Bus call block tailing.

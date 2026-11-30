@@ -108,6 +108,20 @@ nix profile install .
 `nix/binary.nix` is pinned to the published `v0.2.0` tarball. CI updates the
 pin on every `v*` tag and attaches the flake source to the release.
 
+## Services
+
+Ready-to-install user-session service files live under `packaging/`:
+
+| Init | File | Install |
+|------|------|---------|
+| systemd user | `packaging/systemd/user/log-notify.service` | `~/.config/systemd/user/` |
+| dinit user | `packaging/dinit/log-notify.user` | `/etc/dinit.d/user/` |
+| OpenRC user | `packaging/openrc/log-notify` | `/etc/user/init.d/` |
+
+All three run as the logged-in user and need the session D-Bus bus. Do not
+install them as root system services. See [`packaging/README.md`](packaging/README.md)
+for enable commands, config overrides, and the dropped-log path.
+
 ## Usage
 
 ```text

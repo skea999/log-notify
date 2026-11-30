@@ -41,7 +41,12 @@ See [`tasks/v0.2.md`](../tasks/v0.2.md). SIGHUP reload and per-source
 
 ## Backlog
 
-- Packaging and user service integration (downstream, FeralOS repositories)
+- Release `v0.2.1` with the review hardening and service files.
+
+## Done after v0.2.0
+
+- User-session service files for systemd, dinit, and OpenRC under `packaging/`.
+- Release tarball includes `packaging/`; static gate checks the OpenRC script.
 
 ## Out of scope
 

@@ -307,10 +307,40 @@ tests deterministic. CI runs `cargo fmt --check`, `cargo clippy -- -D warnings`,
 - Service managers may swallow exit codes, so stderr and the dropped-event log
   must be truthful and sufficient on their own.
 
-## 13. Future work
+## 13. Service integration
+
+`packaging/` ships user-session units for systemd, dinit, and OpenRC. All three
+run the same binary as the logged-in user and depend on the session bus; none is
+a root system service.
+
+| Init | Unit | Session-bus dependency |
+|------|------|------------------------|
+| systemd user | `packaging/systemd/user/log-notify.service` | `After=dbus.socket dbus.service` |
+| dinit user | `packaging/dinit/log-notify.user` | `depends-on = dbus.user` |
+| OpenRC user | `packaging/openrc/log-notify` | `need dbus` |
+
+Service lifecycle:
+
+- Startup is the normal daemon startup: validate config, acquire the lock, load
+  offsets at EOF, start the worker.
+- `SIGTERM` drains the watcher and stops the worker. The systemd unit allows 5
+  seconds before a forced stop.
+- `SIGHUP` reloads the config. The systemd unit exposes this as
+  `systemctl --user reload`.
+- A crash restarts only in the user session. Config errors still exit non-zero,
+  so the unit start limit eventually stops a restart loop.
+- The daemon never rotates logs. The service manager may own the dropped-event
+  log file, but rotation and retention remain external.
+
+The shipped default dropped-event path, `/var/log/log-notify.log`, is usually
+not writable by a user service. Installers should set `general.dropped_log` to
+a user-writable absolute path. Without it, the daemon warns once and uses
+stderr, which the service manager captures.
+
+## 14. Future work
 
 - v0.2 (done): SIGHUP reload with validation; per-source `replaces_id` reuse.
-- v0.2 pending: packaging polish.
+- v0.2 pending: release `v0.2.1` with review hardening and service files.
 - Downstream: FeralOS aports package and user dinit unit.
 - Not planned: durable spool, replay, or log rotation. Rotation belongs to
   `logrotate` or the service manager.

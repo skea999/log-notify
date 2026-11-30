@@ -11,6 +11,11 @@ All notable changes to this project are documented in this file (Keep a Changelo
 - Notify split into `types`, `dropped`, `queue`, `worker`, `backend`, and `util` modules.
 - Log rotation is explicitly external: `logrotate` or the service manager owns retention for monitored logs and the dropped-event log.
 
+### Added
+
+- User-session service files for systemd, dinit, and OpenRC under `packaging/`, with install and enable instructions.
+- Release tarball includes `packaging/`; the static gate checks the OpenRC script.
+
 ### Tests
 
 - Added duplicate path, dropped-log collision, line-cap maximum, read-budget, truncate/refill, old-inode drain, queue-stop, and replacement-ID tests.

@@ -198,7 +198,9 @@ jobs:
           sha256sum -c "./$RELEASE_ASSET.sha256"
           gzip -t "$RELEASE_ASSET"
           tar tzf "$RELEASE_ASSET" >/dev/null
-          for entry in bin/log-notify config/log-notify.toml README.md LICENSE; do
+          for entry in bin/log-notify config/log-notify.toml README.md LICENSE \
+            packaging/README.md packaging/systemd/user/log-notify.service \
+            packaging/dinit/log-notify.user packaging/openrc/log-notify; do
             tar tzf "$RELEASE_ASSET" | grep -Fqx "./$entry"
           done
           cd "$GITHUB_WORKSPACE"

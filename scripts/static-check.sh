@@ -53,7 +53,7 @@ repo_group() {
     step "editorconfig-checker: MISSING — the gate cannot run"
     STATUS=1
   fi
-  set -- scripts/*.sh .githooks/pre-commit
+  set -- scripts/*.sh .githooks/pre-commit packaging/openrc/log-notify
   need shellcheck && run shellcheck -x "$@"
   need shfmt && run shfmt -d "$@"
   need taplo && run taplo fmt --check Cargo.toml rust-toolchain.toml deny.toml taplo.toml

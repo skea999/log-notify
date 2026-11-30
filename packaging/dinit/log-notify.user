@@ -1,0 +1,22 @@
+# dinit user service: log-notify
+#
+# Install in the per-user dinit service directory:
+#   /etc/dinit.d/user/log-notify.user
+#
+# Enable it in the user boot stack on FeralOS through the desktop
+# `userServices` list, or link it manually:
+#   ln -s /etc/dinit.d/user/log-notify.user \
+#     /usr/lib/dinit.d/user/boot.d/log-notify.user
+#
+# This is a user-session service. It needs the session bus and a running
+# notification daemon; do not install it as a system service.
+type = process
+command = /usr/bin/log-notify
+depends-on = dbus.user
+
+# Restart a crashed daemon without stopping dependent user services.
+# A config error still loops, so watch the user dinit log on first start.
+smooth-recovery = true
+restart = true
+restart-delay = 2
+stop-timeout = 5
