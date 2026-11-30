@@ -18,6 +18,54 @@ All service files run `/usr/bin/log-notify` with the default config lookup:
   The shipped default `/var/log/log-notify.log` is usually not writable by a
   user service.
 
+## Log access
+
+The service runs as the logged-in user. It does not gain root read access, and
+the sandbox does not bypass file permissions. An unreadable configured source
+is a startup error, not a warning. A missing file is different: it is warned
+and watched until it appears.
+
+Check access as the user that runs the service:
+
+```bash
+for file in /var/log/fail2ban.log /var/log/clamav/clamd.log \
+  /var/log/dinit/tracee.log /var/log/aide/aide.log /var/log/audit/audit.log; do
+  test -r "$file" || printf 'not readable: %s\n' "$file"
+done
+```
+
+Inspect the owner, group, and mode first:
+
+```bash
+stat -c '%A %U:%G %n' /var/log/audit/audit.log
+```
+
+Prefer group read access. Add the user to the group that owns the log, then log
+out and back in so the user manager and session get the new group:
+
+```bash
+sudo usermod -aG audit alice
+```
+
+Group names vary by distribution and service. Use the group shown by `stat`,
+for example `adm`, `audit`, or `clamav`. Do not chmod logs to world-readable and
+do not run `log-notify` as root.
+
+A one-user ACL also works, but logrotate must preserve it on new files:
+
+```bash
+sudo setfacl -m u:alice:r /var/log/fail2ban.log
+```
+
+If access cannot be granted, disable that source in the config with
+`enabled = false` and keep the rest. Do not start the service as root to work
+around the permission.
+
+When `logrotate` replaces a monitored log, its `create` mode and group must keep
+the service user's read access. For example, a log owned by `root:audit` needs
+`create 0640 root audit`. A rotation that produces mode `0600 root:root` makes
+the next open fail.
+
 ## systemd user unit
 
 Install for the current user:

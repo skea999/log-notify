@@ -60,7 +60,10 @@ configured cap are truncated before matching. The main loop never calls D-Bus.
 - A running D-Bus session and a freedesktop notification daemon for visible
   notifications. Without one, events are retried, then dropped and logged;
   tailing continues.
-- Read permission on every configured log file.
+- Read permission on every configured log file. An unreadable source is a
+  startup error; a missing source is warned and watched. See
+  [`packaging/README.md`](packaging/README.md#log-access) for group and ACL
+  options when running as a user service.
 - Rust stable (build from source). The release plan also targets
   `x86_64-unknown-linux-musl` for a static binary.
 
