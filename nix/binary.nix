@@ -8,8 +8,8 @@
 # as the manual fallback.
 #   sha256sum log-notify-<ver>-x86_64-musl.tar.gz
 {
-  version = "0.2.5";
-  url = "https://github.com/skea999/log-notify/releases/download/v0.2.5/log-notify-v0.2.5-x86_64-musl.tar.gz";
+  version = "0.2.6";
+  url = "https://github.com/skea999/log-notify/releases/download/v0.2.6/log-notify-v0.2.6-x86_64-musl.tar.gz";
   # Replace with the release tarball sha256 before a manual flake build.
-  sha256 = "37ba0fdfb050c39f366360244c59650d6b8bcd4fa84ece6d7fc710e1a3ff944b";
+  sha256 = "fbdcbbf01e6ed56742aeaec337c5d4fe957ccd6b8824cf6ec3238e5b7e8d5047";
 }
