@@ -9,8 +9,8 @@ desktop notifications.
 security control: it reads logs, reports matches, and keeps running when the
 desktop notification service is absent.
 
-**Status:** v0.2.4 released on 2026-12-01. Release assets:
-[`v0.2.4`](https://github.com/skea999/log-notify/releases/tag/v0.2.4).
+**Status:** v0.2.5 released on 2026-12-01. Release assets:
+[`v0.2.5`](https://github.com/skea999/log-notify/releases/tag/v0.2.5).
 
 ## Overview
 
@@ -63,6 +63,8 @@ configured cap are truncated before matching. The main loop never calls D-Bus.
   startup error; a missing source is warned and watched. See
   [`packaging/README.md`](packaging/README.md#log-access) for group and ACL
   options when running as a user service.
+- A writable state directory for the queue:
+  `$XDG_STATE_HOME/log-notify/` or `~/.local/state/log-notify/`.
 - Rust stable (build from source). The release plan also targets
   `x86_64-unknown-linux-musl` for a static binary.
 
@@ -271,8 +273,17 @@ The ID resets after a delivery failure or when the source is removed.
   that source for its configured window. Default is `60` seconds in the shipped
   config; the schema default is `0`.
 - **Bounded queue.** The main loop enqueues events; a dedicated worker sends them.
-  Each source holds `10` events by default, maximum `100`. When full, the oldest
+  Each source holds `10` events by default, maximum `100`. The queue is a single
+  JSON file, not an in-memory list: `$XDG_STATE_HOME/log-notify/queue.json`,
+  falling back to `~/.local/state/log-notify/queue.json`. When full, the oldest
   event for that source is dropped and written to the dropped-event log.
+- **Queue durability.** The JSON file is the source of truth. Every push and
+  acknowledgement writes a temporary file, fsyncs it, renames it over the queue,
+  and fsyncs the directory. A power loss leaves the old or the new queue, never a
+  partial JSON document. Delivery is at-least-once: a crash after delivery but
+  before acknowledgement can duplicate one notification. Queued events survive
+  restart and reload. Events whose source path is gone are dropped with reason
+  `source_removed`.
 - **Notification failures.** The worker retries transient D-Bus errors up to 3
   times with 1 s, 2 s, and 4 s backoff. Each call has a 5 s timeout. A missing
   service or exhausted retries drops the event and logs it. Tailing never waits
@@ -282,9 +293,9 @@ The ID resets after a delivery failure or when the source is removed.
   configure external `logrotate` for retention. The file is mode `0600`;
   symlinks and non-regular files are rejected. If it is not writable or cannot
   be secured, the daemon warns once and uses stderr.
-- **No replay or persistence.** No cursor files, no unread counters, no durable
-  spool. Pending in-memory events are lost on restart. The logs themselves are
-  the record.
+- **No log replay.** Startup starts each source at the current end of file;
+  pre-start log content is not replayed. Pending notifications are different:
+  they are persisted in the queue JSON and delivered after restart.
 - **Single instance.** An advisory lock at
   `$XDG_RUNTIME_DIR/log-notify.lock`; `XDG_RUNTIME_DIR` must be an absolute
   directory owned by the user with no group/other access. A second instance
@@ -328,8 +339,9 @@ on a specific desktop environment, notification theme, or compositor.
 
 ## Non-goals
 
-- No notification replay or persistence.
-- No durable spool; the queue is in memory and bounded.
+- No notification replay from the logs. Pending notifications persist in a JSON
+  queue, but pre-start log history is never replayed.
+- No database. The queue is one atomic JSON file.
 - No log rotation, compression, or deletion. That belongs to `logrotate` or the
   service manager.
 - No GUI.

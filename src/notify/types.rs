@@ -1,11 +1,12 @@
 //! Notification types and traits.
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::config::Urgency;
 
 /// One notification to deliver.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotificationEvent {
     /// Source index.
     pub source: usize,
@@ -30,6 +31,8 @@ pub enum DropReason {
     NotifyFailed,
     /// The daemon stopped before delivery.
     Shutdown,
+    /// The source disappeared while the event was queued.
+    SourceRemoved,
 }
 
 impl DropReason {
@@ -41,6 +44,7 @@ impl DropReason {
             Self::NoService => "no_service",
             Self::NotifyFailed => "notify_failed",
             Self::Shutdown => "shutdown",
+            Self::SourceRemoved => "source_removed",
         }
     }
 }

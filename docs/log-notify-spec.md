@@ -14,11 +14,13 @@
 **v0.1 refinements (2026-11-26, see `docs/decisions/0008-bounded-notification-queue.md`)**:
 
 - zbus 6.6 async API driven by `zbus::block_on` in a dedicated notifier worker.
-- Bounded in-memory per-source notification queue: default 10, maximum 100.
+- Bounded per-source notification queue stored in one JSON file: default 10,
+  maximum 100.
 - Transient D-Bus failures retry 3 times with 1/2/4 s backoff and a 5 s method timeout.
 - Undeliverable and overflow events are written to a dropped-event log, default
   `/var/log/log-notify.log`, with stderr fallback.
-- Still no persistence across restart and no replay.
+- Queued events persist across restart in the JSON queue; log history is still
+  not replayed.
 
 ---
 
@@ -51,7 +53,8 @@
 - **Line cap**: truncate lines longer than 8 KiB before matching (tracee emits long JSON lines).
 - **Cooldown per source** (v0.1): after a notification, suppress further matches from the SAME source for N seconds (default 60; per-source override). Tracee without cooldown would spam.
 - **No notification daemon available** (D-Bus call fails / no session): drop the event silently, keep tailing, log to stderr. NEVER retry-spam.
-- **No re-emission/persistence**: no cursor files, no unread counters — logs themselves are the record.
+- **No log-history replay**: no cursor files, no unread counters — logs
+  themselves are the record. Pending notifications persist in the queue JSON.
 - **Graceful shutdown**: SIGTERM/SIGINT → close watchers, exit 0.
 - **Single instance**: advisory lockfile (`$XDG_RUNTIME_DIR/log-notify.lock`) — second instance exits with error.
 - **Logging**: one line per event to stderr (the service manager captures it); `--verbose` for tail-debug lines.
@@ -164,4 +167,7 @@ Listed for context only; done later in the FeralOS repos:
 
 ## 10. Non-goals
 
-- No notification replay/persistence, no GUI, no log storage/indexing, no filtering beyond per-line regex, no multi-user routing (notifications go to the session that is up), no remote/syslog input (files only).
+- No log-history replay/persistence, no database, no GUI, no log
+  storage/indexing, no filtering beyond per-line regex, no multi-user routing
+  (notifications go to the session that is up), no remote/syslog input (files
+  only).

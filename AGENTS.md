@@ -74,6 +74,13 @@ log-notify [--config PATH] [--dry-run] [--once] [--verbose] [--version]
 - Every notification failure is logged truthfully; never retry-spam.
 - Main loop never blocks on D-Bus. Per-source queues are bounded (`10` default,
   `100` max); overflow and terminal delivery failures go to the dropped-event log.
+- The queue is a single atomic JSON file under
+  `$XDG_STATE_HOME/log-notify/queue.json` (fallback
+  `~/.local/state/log-notify/queue.json`), not an in-memory event list. Delivery
+  is at-least-once; a crash after delivery but before acknowledgement may
+  duplicate one notification.
+- Queue files are mode `0600`, written via temp file + fsync + rename + directory
+  fsync. A corrupt queue is a loud startup error, never silently discarded.
 - Rotation drains the old inode in bounded batches; the new file opens
   immediately. A missing source keeps its fd and drains on recreation.
 - Notification text is untrusted: escape markup and strip control/bidi
@@ -115,7 +122,7 @@ write host `/tmp` or outside the workspace. `artifacts/` is gitignored; only
 - **Ask first:** add or replace dependencies; change the notification backend;
   change queue capacity or dropped-log defaults; change shipped default
   patterns; change config schema; change CI or release configuration.
-- **Never:** add native tool hooks; add notification replay or persistence;
+- **Never:** add native tool hooks; add notification replay from log history;
   rotate, truncate, compress, or delete logs (logrotate owns that); write to
   monitored logs; install service files as root system services; guess log
   patterns without real output; commit secrets; make config errors silent; let a

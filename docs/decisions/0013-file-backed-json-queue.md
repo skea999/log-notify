@@ -1,0 +1,64 @@
+# ADR-0013: One atomic JSON queue file
+
+## Status
+
+Accepted — 2026-12-01. Supersedes the storage part of ADR-0008.
+
+## Context
+
+The bounded queue lived only in RAM. A power loss or crash discarded every
+pending notification. The project owner wants a lightweight, reliable queue
+without a database, and accepts slower delivery (4–10 seconds is fine). The
+queue should be a single file and should free RAM by not keeping event bodies in
+an in-memory list.
+
+## Decision
+
+- The queue is one JSON file:
+  `$XDG_STATE_HOME/log-notify/queue.json`, falling back to
+  `$HOME/.local/state/log-notify/queue.json`.
+- The file is the source of truth. Push, peek, acknowledgement, and length read
+  or rewrite it. There is no in-memory event list.
+- Writes are atomic: temporary file, `fsync`, rename over the queue, then
+  `fsync` on the parent directory. The queue temporary and final files are mode
+  `0600`; symlinks and non-regular paths are rejected.
+- Delivery is at-least-once. The worker peeks, delivers, then acknowledges. A
+  crash after delivery but before acknowledgement can duplicate one event.
+- Events are remapped to current source order by `source_path`, not by persisted
+  numeric index. Events whose source no longer exists are dropped with reason
+  `source_removed`.
+- Capacity and overflow rules stay those of ADR-0008: default `10` per source,
+  maximum `100`, oldest same-source event dropped and logged.
+- A missing queue file starts empty. A corrupt or unreadable queue is a loud
+  startup error; it is never silently discarded.
+- SIGTERM/SIGINT leave queued events on disk for the next start. Reload drains
+  the old worker with a bounded wait.
+- The queue write/fsync runs on the enqueue path. It can delay event processing;
+  that is accepted.
+
+## Options
+
+- **One JSON file** — Selected. No database, one source of truth, simple
+  recovery, small code.
+- **In-memory queue** — Rejected. Loses all pending events on power loss.
+- **One file per event** — Rejected for this scope. It needs directory
+  scanning, ordering metadata, and orphan cleanup.
+- **SQLite or another database** — Rejected by the project owner.
+- **Write-through RAM cache plus JSON** — Rejected. The JSON file must be the
+  single source; a cache reintroduces split state and extra memory.
+- **Durable spool with exactly-once delivery** — Rejected. Exactly-once across a
+  crash and D-Bus is not achievable without transactional receiver support;
+  at-least-once with a logged duplicate is honest.
+
+## Consequences
+
+- Pending notifications survive restart, crash, and power loss up to the last
+  successful fsync.
+- A crash can duplicate one notification; this is accepted over silent loss.
+- The queue file is bounded by the same per-source capacities and line cap, plus
+  JSON overhead. Disk use is predictable.
+- fsync latency is visible on the enqueue path. This is a deliberate trade-off.
+- The queue file contains raw log text; mode `0600` and the user-owned state
+  directory are part of its protection.
+- A corrupt queue stops startup with a precise error instead of silently losing
+  pending alerts.

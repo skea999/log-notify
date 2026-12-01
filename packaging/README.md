@@ -17,6 +17,10 @@ All service files run `/usr/bin/log-notify` with the default config lookup:
 - A writable path for `general.dropped_log`, or accept the stderr fallback.
   The shipped default `/var/log/log-notify.log` is usually not writable by a
   user service.
+- A writable state directory for the JSON queue:
+  `$XDG_STATE_HOME/log-notify/queue.json`, falling back to
+  `~/.local/state/log-notify/queue.json`. The service files inherit the user
+  session environment.
 
 ## Log access
 

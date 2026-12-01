@@ -99,6 +99,7 @@ fn spawn_notify(dir: &TestDir, config: &std::path::Path, args: &[&str]) -> Child
         .arg("--config")
         .arg(config)
         .env("XDG_RUNTIME_DIR", dir.path())
+        .env("XDG_STATE_HOME", dir.path())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     for arg in args {
@@ -112,6 +113,7 @@ fn run_config(dir: &TestDir, config: &std::path::Path) -> std::process::Output {
         .arg("--config")
         .arg(config)
         .env("XDG_RUNTIME_DIR", dir.path())
+        .env("XDG_STATE_HOME", dir.path())
         .output()
         .expect("run binary")
 }
@@ -181,6 +183,7 @@ fn once_without_session_bus_fails() {
             .arg(&config)
             .arg("--once")
             .env("XDG_RUNTIME_DIR", dir.path())
+            .env("XDG_STATE_HOME", dir.path())
             .env(
                 "DBUS_SESSION_BUS_ADDRESS",
                 format!("unix:path={}", dir.file("no-bus").display()),
@@ -398,6 +401,7 @@ fn second_instance_fails() {
         .arg("--config")
         .arg(&config)
         .env("XDG_RUNTIME_DIR", dir.path())
+        .env("XDG_STATE_HOME", dir.path())
         .output()
         .expect("run second instance");
     assert!(!second.status.success());

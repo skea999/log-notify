@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted — 2026-11-26. Deciders: project owner, implementation agent.
+Accepted — 2026-11-26. Storage decision superseded by ADR-0013; worker,
+capacity, overflow, and dropped-event principles remain in force.
 
 ## Context
 

@@ -94,9 +94,32 @@ fn dropped_log(dir: &TestDir) -> (Arc<DroppedLog>, PathBuf) {
     (Arc::new(DroppedLog::open(&path)), path)
 }
 
+fn active_paths(count: usize) -> Vec<PathBuf> {
+    (0..count)
+        .map(|source| PathBuf::from(format!("/var/log/source-{source}.log")))
+        .collect()
+}
+
+fn open_queue(dir: &TestDir, capacities: Vec<usize>, dropped: Arc<DroppedLog>) -> EventQueue {
+    let count = capacities.len();
+    EventQueue::open(
+        dir.file("queue.json"),
+        capacities,
+        active_paths(count),
+        dropped,
+    )
+    .expect("open queue")
+}
+
+fn pop(queue: &EventQueue) -> NotificationEvent {
+    let (id, event) = queue.peek().expect("queued event");
+    queue.ack(id);
+    event
+}
+
 fn queue_fixture(dir: &TestDir, capacity: usize) -> (EventQueue, PathBuf) {
     let (dropped, path) = dropped_log(dir);
-    (EventQueue::new(vec![capacity], dropped), path)
+    (open_queue(dir, vec![capacity], dropped), path)
 }
 
 fn push_pair(queue: &EventQueue) {
@@ -126,7 +149,7 @@ fn spawn_worker_with_delivery(
     delivery: Arc<DeliveryState>,
 ) -> WorkerFixture {
     let (dropped, path) = dropped_log(dir);
-    let queue = Arc::new(EventQueue::new(vec![4], Arc::clone(&dropped)));
+    let queue = Arc::new(open_queue(dir, vec![4], Arc::clone(&dropped)));
     let (notifier, calls) = FakeNotifier::new(results);
     let (sleeper, sleeps) = FakeSleep::new();
     let worker = Worker::spawn(
@@ -166,8 +189,8 @@ fn queue_overflow_drops_oldest_for_the_source() {
     queue.push(event(0, "c"));
 
     assert_eq!(queue.len(), 2);
-    assert_eq!(queue.pop().expect("b").body, "b");
-    assert_eq!(queue.pop().expect("c").body, "c");
+    assert_eq!(pop(&queue).body, "b");
+    assert_eq!(pop(&queue).body, "c");
 
     let log = read_log(&path);
     assert!(log.contains("queue_full"), "{log}");
@@ -178,14 +201,14 @@ fn queue_overflow_drops_oldest_for_the_source() {
 fn capacities_are_independent_per_source() {
     let dir = TestDir::new("notify");
     let (dropped, path) = dropped_log(&dir);
-    let queue = EventQueue::new(vec![1, 1], dropped);
+    let queue = open_queue(&dir, vec![1, 1], dropped);
 
     queue.push(event(0, "a"));
     queue.push(event(0, "b"));
     queue.push(event(1, "c"));
 
-    assert_eq!(queue.pop().expect("b").body, "b");
-    assert_eq!(queue.pop().expect("c").body, "c");
+    assert_eq!(pop(&queue).body, "b");
+    assert_eq!(pop(&queue).body, "c");
     assert!(queue.is_empty());
 
     let log = read_log(&path);
@@ -256,7 +279,28 @@ fn worker_drops_missing_service_without_retry() {
 }
 
 #[test]
-fn queue_stop_drops_pending_and_logs() {
+fn queue_remaps_persisted_events_by_source_path() {
+    let dir = TestDir::new("notify");
+    let (dropped, _) = dropped_log(&dir);
+    let queue = EventQueue::open(dir.file("queue.json"), vec![1, 1], active_paths(2), dropped)
+        .expect("open queue");
+    queue.push(event(1, "persisted"));
+    drop(queue);
+
+    let (dropped, _) = dropped_log(&dir);
+    let reversed = vec![
+        PathBuf::from("/var/log/source-1.log"),
+        PathBuf::from("/var/log/source-0.log"),
+    ];
+    let reopened = EventQueue::open(dir.file("queue.json"), vec![1, 1], reversed, dropped)
+        .expect("reopen queue");
+    let (id, event) = reopened.peek().expect("persisted event");
+    assert_eq!(event.source, 0);
+    reopened.ack(id);
+}
+
+#[test]
+fn queue_stop_keeps_pending_on_disk() {
     let dir = TestDir::new("notify");
     let (queue, path) = queue_fixture(&dir, 2);
 
@@ -264,12 +308,18 @@ fn queue_stop_drops_pending_and_logs() {
     queue.stop();
     queue.push(event(0, "c"));
 
-    assert!(queue.is_empty());
+    assert_eq!(queue.len(), 2);
     let log = read_log(&path);
     assert!(log.contains("shutdown"), "{log}");
-    assert!(log.contains("\ta\n"), "{log}");
-    assert!(log.contains("\tb\n"), "{log}");
     assert!(log.contains("\tc\n"), "{log}");
+    assert!(!log.contains("\ta\n"), "{log}");
+    assert!(!log.contains("\tb\n"), "{log}");
+
+    let (dropped, _) = dropped_log(&dir);
+    let reopened = open_queue(&dir, vec![2], dropped);
+    assert_eq!(reopened.len(), 2);
+    assert_eq!(pop(&reopened).body, "a");
+    assert_eq!(pop(&reopened).body, "b");
 }
 
 #[test]
@@ -417,7 +467,7 @@ fn spawn_panic_worker(
     wake: Option<log_notify::watch::ShutdownHandle>,
 ) -> (Arc<EventQueue>, Worker, Arc<AtomicBool>) {
     let (dropped, _path) = dropped_log(dir);
-    let queue = Arc::new(EventQueue::new(vec![4], Arc::clone(&dropped)));
+    let queue = Arc::new(open_queue(dir, vec![4], Arc::clone(&dropped)));
     let panicked = Arc::new(AtomicBool::new(false));
     let worker = Worker::spawn(
         Arc::clone(&queue),

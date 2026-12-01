@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file (Keep a Changelog format, newest first). Policy: `.opencode/rules/workflow.md`.
 
+## [0.2.5] — 2026-12-01
+
+### Added
+
+- One atomic JSON queue file at `$XDG_STATE_HOME/log-notify/queue.json` (fallback `~/.local/state/log-notify/queue.json`). The file is the only queue source; event bodies are not kept in an RAM list.
+- Queue writes use temp file + fsync + rename + directory fsync, mode `0600`, with symlink rejection.
+- At-least-once delivery: worker peeks, delivers, then acknowledges. Crash after delivery can duplicate one event, never silently lose it.
+- Persisted events are remapped by source path; removed sources are dropped with reason `source_removed`.
+- SIGTERM/SIGINT leave pending events on disk for the next start.
+
+### Tests
+
+- Queue persistence and reopen, source remapping, atomic file mode, and updated worker/queue tests; 129 total.
+
 ## [0.2.4] — 2026-12-01
 
 ### Release

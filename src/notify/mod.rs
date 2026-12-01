@@ -12,7 +12,7 @@ mod worker;
 
 pub use backend::{DryRunNotifier, ZbusNotifier};
 pub use dropped::DroppedLog;
-pub use queue::EventQueue;
+pub use queue::{EventQueue, QueueError};
 pub use types::{DropReason, DroppedEvent, NotificationEvent, Notifier, NotifyError};
 /// Sanitize one line for stderr/journal output.
 pub(crate) fn one_line(text: &str) -> String {

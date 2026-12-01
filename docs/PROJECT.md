@@ -1,6 +1,6 @@
 # PROJECT — log-notify
 
-**Status**: v0.2.4 released (2026-12-01)
+**Status**: v0.2.5 released (2026-12-01)
 **Stack**: Rust stable, Linux only; inotify + D-Bus
 
 ## Vision
@@ -34,7 +34,7 @@ A single-binary Rust daemon:
 3. Tails with inotify, buffers partial lines, and caps long lines.
 4. Applies the source regex to each complete line.
 5. Applies per-source cooldown, then enqueues the event in a small bounded
-   in-memory queue.
+   JSON queue file.
 6. A dedicated worker sends freedesktop notifications through zbus 6.6, with
    urgency, template substitution, bounded retries, and a 5 s method timeout.
 7. Handles copytruncate and inode replacement.
@@ -69,10 +69,11 @@ point, not a hard dependency.
 | Configured log file missing at startup | Medium | Silent gap if the file appears later | Warn, watch the nearest existing ancestor directory, continue. Permission denied is fatal. |
 | Non-UTF-8 log lines | Medium | Match failures or panic | Lossy conversion per line; fixture test with invalid bytes. |
 | Notification daemon absent or D-Bus drops | Medium | No visible notification | Retry transient errors 3 times, then drop and log. Tailing continues. |
-| Queue overflow under a burst or slow daemon | Medium | Oldest notifications dropped | Bounded per-source queue, default 10, max 100; every drop logged with reason. |
+| Queue overflow under a burst or slow daemon | Medium | Oldest notifications dropped | Bounded per-source JSON queue, default 10, max 100; every drop logged with reason. |
 | Retry after an uncertain reply | Low | Duplicate notification | Accepted: duplicate is better than silent loss. Document it. |
 | Dropped-event log unwritable | Medium | Lost diagnostic record | One stderr warning, fall back to stderr; service unit should grant access. |
-| Process restart | Medium | Pending in-memory events lost | Documented; no persistence by design. Logs remain the record. |
+| Process restart | Low | Pending notifications lost | Persisted queue JSON; at-least-once delivery; a crash between delivery and ack can duplicate one event. |
+| Queue file corrupt or unwritable | Low | Startup failure or lost queue | Atomic temp+fsync+rename writes; corrupt queue is a loud startup error. |
 | Log rotation edge cases | Medium | Lost or duplicated lines | Shrink reset, inode reopen, fixture tests. |
 | Regex matches sensitive log content and displays it | Low | Data exposure on screen or in dropped log | Document that bodies contain log lines; users can change templates; protect the dropped log. |
 | CI and release workflow unvalidated | Medium | Broken first release | Remote exists; run CI and a test tag before v0.1.0. |
@@ -80,8 +81,9 @@ point, not a hard dependency.
 
 ## Out of Scope (v1)
 
-- Notification replay, persistence, unread counters, cursor files.
-- Durable spool; the queue is in-memory and bounded.
+- Notification replay from log history.
+- A database; the queue is one JSON file.
+- Unread counters and cursor files for log history.
 - Log rotation, compression, or deletion. `logrotate` or the service manager owns
   this for monitored logs and the dropped-event log.
 - GUI or configuration editor.

@@ -13,10 +13,11 @@ Constraints that shape the design:
 - Linux only; inotify event-driven, no polling.
 - Wayland and X11 agnostic; notifications use `org.freedesktop.Notifications`.
 - Read-only on monitored logs. No native tool hooks.
-- No history replay at startup and no persistence across restart.
+- No log-history replay at startup. Pending notifications persist in a JSON queue.
 - Main loop never calls D-Bus. A slow, hung, or absent notification service must
   not stop log tailing.
-- Small memory footprint. Notification queues are bounded per source.
+- Small memory footprint. The notification queue is one bounded JSON file; event
+  bodies are not held in RAM as a list.
 - Config and regex errors are loud startup failures.
 - Patterns and notification templates are data. Adding or removing a source must
   not require code changes.
@@ -98,9 +99,13 @@ second implementation that prints events to stdout and never starts the worker.
      the path and watch the next existing ancestor until the source file exists.
      An ancestor that cannot be watched is a warning, not a crash.
    - Permission denied or another read error: exit non-zero with the path.
-8. Start the notifier worker and add inotify watches.
-9. Enter the event loop. Install SIGTERM/SIGINT handlers before or during
-   startup so a fast service stop does not hang.
+8. Open the queue file under `$XDG_STATE_HOME/log-notify/queue.json`
+   (`$HOME/.local/state/log-notify/queue.json` fallback). Remap persisted events
+   by source path; drop vanished sources with reason `source_removed`. A missing
+   file starts empty; a corrupt file is a loud startup error.
+9. Start the notifier worker and add inotify watches.
+10. Enter the event loop. Install SIGTERM/SIGINT handlers before or during
+    startup so a fast service stop does not hang.
 
 Config validation is a pure function of file content. This keeps SIGHUP reload
 possible in v0.2 without redesigning the loader.
@@ -196,17 +201,27 @@ Per-source, monotonic clock, no persistence.
 
 ### Queue
 
-- One global FIFO `VecDeque<Event>` behind a `Mutex`, with a `Condvar`.
-- Per-source counters enforce `queue_capacity`.
+- One bounded FIFO persisted in a single JSON file:
+  `$XDG_STATE_HOME/log-notify/queue.json`; fallback
+  `$HOME/.local/state/log-notify/queue.json`.
+- The file is the source of truth. Push, peek, acknowledgement, and length read
+  or rewrite it; event bodies are not kept in an in-memory list.
+- Per-source event counts enforce `queue_capacity`.
 - Default capacity: `10` per source. Allowed range: `1..=100`.
-- Memory bound: `sum(queue_capacity) * line_cap_bytes`, plus string overhead.
+- Disk bound: `sum(queue_capacity) * line_cap_bytes`, plus JSON overhead.
 - Overflow: remove the oldest event of the same source, write it to the
   dropped-event log with reason `queue_full`, push the new event.
-- Enqueue is a short critical section. The worker pops under the same lock and
-  sends outside the lock.
-- Shutdown wakes the worker and abandons pending events as `shutdown`. Reload
-  drains the old worker and waits a bounded time for in-flight delivery; no
-  D-Bus call may block shutdown or reload indefinitely.
+- Durability: write a temporary file, fsync, rename over the queue, fsync the
+  directory. Mode `0600`; symlinks and non-regular queue paths are rejected.
+- Delivery is at-least-once: the worker peeks, delivers, then acknowledges. A
+  crash after delivery but before acknowledgement can duplicate one event.
+- Persisted events are remapped to current source order by `source_path`.
+  Events whose source is gone are dropped with reason `source_removed`.
+- Enqueue includes the durable write, so it blocks the main loop for the file
+  fsync. Event latency is less important than crash safety.
+- Shutdown wakes the worker and leaves queued events on disk for the next start.
+  Reload drains the old worker and waits a bounded time for in-flight delivery;
+  no D-Bus call may block shutdown or reload indefinitely.
 - Worker panic is recorded in a runtime-wide flag, logged, and wakes the main
   loop. Even a worker retired by reload or a join timeout exits non-zero, so the
   service manager can restart it.
@@ -218,6 +233,12 @@ Per-source, monotonic clock, no persistence.
 - Dedicated thread, one zbus 6.6 connection, `zbus::block_on` around each async
   call. No async runtime in the daemon.
 - `ConnectionBuilder::method_timeout` is 5 seconds.
+- Call `org.freedesktop.Notifications.GetCapabilities` after connecting and
+  cache whether `body-markup` is supported. Escape the body only when it is
+  advertised or the query is unknown; send sanitized literal text when the
+  daemon explicitly does not support markup. Summary is plain text.
+- All workers share one delivery gate and replacement-ID map. A reloaded worker
+  cannot split IDs or deliver two replacements concurrently.
 - Call `org.freedesktop.Notifications.Notify` with:
   - `app_name = "log-notify"`
   - `replaces_id` is the source's previous notification ID; it updates the
@@ -225,8 +246,9 @@ Per-source, monotonic clock, no persistence.
     open a new window. The ID resets to `0` after a transient failure or when the
     source is removed.
 - `app_icon = ""`
-  - `summary` and `body` from the source templates, escaped for D-Bus markup
-    and stripped of control/bidi characters at the boundary
+  - `summary` and `body` from the source templates; display controls are
+    replaced, and body markup is escaped only when the daemon advertises
+    `body-markup`
   - no actions
   - `urgency` hint: `low = 0`, `normal = 1`, `critical = 2`
   - `expire_timeout`: `-1` for low/normal, `0` for critical (never expire)
@@ -238,7 +260,8 @@ Per-source, monotonic clock, no persistence.
 - Timeout or exhausted retries: drop the event and log it with reason
   `notify_failed`.
 - A retry can produce a duplicate if the first call succeeded but the reply was
-  lost. This is accepted.
+  lost. A crash after delivery but before acknowledgement can also duplicate one
+  event. Both are accepted: duplicate is better than silent loss.
 - `--dry-run`: no worker, no queue; print the event to stdout immediately.
 
 ### Dropped-event log
@@ -270,11 +293,14 @@ Per-source, monotonic clock, no persistence.
 | File shrinks or is truncated/refilled | Size or first-byte fingerprint reset to 0 | Decided |
 | Inode changes | Open the new file, drain the old inode in bounded batches | Decided |
 | Queue full | Drop oldest of same source, log `queue_full` | Decided |
+| Queue file missing | Start with an empty queue | Decided |
+| Queue file corrupt or unreadable | Exit non-zero with the queue path | Decided |
+| Persisted source removed | Drop event, log `source_removed` | Decided |
 | Notification service absent | Drop, log `no_service`, keep tailing | Decided |
 | Transient D-Bus failure | Retry 1/2/4 s, then drop and log | Decided |
 | Dropped log unwritable | Warn once, fall back to stderr | Decided |
 | Second instance | Exit non-zero | Decided |
-| SIGTERM / SIGINT | Close watchers, stop worker, exit 0 | Decided |
+| SIGTERM / SIGINT | Close watchers, stop worker, leave queue on disk, exit 0 | Decided |
 | Worker panic | Log, wake shutdown, exit non-zero, service manager restarts | Decided |
 | SIGHUP | Reload config; invalid config keeps the old one | Decided |
 
@@ -297,6 +323,9 @@ There are no open behavior questions for v0.1.
   and dropped-log collision checks; open file identities are also compared.
 - The lock uses `O_NOFOLLOW` and `$XDG_RUNTIME_DIR` must be absolute, owned by
   the effective user, and mode `0700`.
+- The queue JSON contains raw notification bodies, including log text. It is
+  written with mode `0600` under the user state directory; protect that
+  directory like the dropped-event log.
 - No secrets belong in the config. There is no credential handling.
 - Run as the session user with the minimum read permissions needed. Do not run
   the daemon as root just to read logs; grant group read access instead.
@@ -374,6 +403,10 @@ stderr, which the service manager captures.
 - v0.2.2 (done): bounded retired-inode drain, transactional reload, worker
   lifecycle, notification escaping, non-regular source rejection, and
   identity-based dropped-log checks.
+- v0.2.3 (done): restored full CI gate and regression coverage.
+- v0.2.4 (done): capability negotiation, retired-inode queue, shared delivery
+  state, and in-flight timeout logging.
+- v0.2.5 (done): one atomic JSON queue file with at-least-once delivery.
 - Downstream: FeralOS aports package and user dinit unit.
-- Not planned: durable spool, replay, or log rotation. Rotation belongs to
-  `logrotate` or the service manager.
+- Not planned: database, log-history replay, or log rotation. Rotation belongs
+  to `logrotate` or the service manager.

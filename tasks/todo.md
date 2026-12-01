@@ -500,3 +500,12 @@ bus. The release tarball includes them.
 - [x] Log an in-flight event when a worker join times out.
 - [x] Add shared-ID regression test and run 128 tests.
 - [ ] Tag `v0.2.4` after release verification.
+
+## v0.2.5 persistent JSON queue
+
+- [x] Replace the in-memory queue list with one JSON file as the source of truth.
+- [x] Atomic temp + fsync + rename + directory fsync; mode 0600.
+- [x] Peek/ack at-least-once delivery; queue survives shutdown and restart.
+- [x] Remap persisted events by source path and drop `source_removed`.
+- [x] Add persistence/reopen/remap tests; 129 tests pass.
+- [ ] Tag `v0.2.5` after release verification.

@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -17,7 +17,7 @@ use crate::cooldown::CooldownSet;
 use crate::lock::Lock;
 use crate::notify::{
     self, DeliveryState, DroppedLog, DryRunNotifier, EventQueue, NotificationEvent, Notifier,
-    SystemSleep, Worker, ZbusNotifier, one_line,
+    QueueError, SystemSleep, Worker, ZbusNotifier, one_line,
 };
 use crate::watch::{ShutdownHandle, TailedLine, Wake, Watcher};
 
@@ -44,6 +44,7 @@ pub struct Runtime {
     dropped: Arc<DroppedLog>,
     cooldowns: CooldownSet,
     server: Option<Server>,
+    queue_path: Option<PathBuf>,
     panic_flag: Arc<AtomicBool>,
     delivery: Arc<DeliveryState>,
     dry_run: DryRunNotifier,
@@ -94,15 +95,21 @@ impl Runtime {
         let cooldowns = CooldownSet::new(cooldown_secs(&config, &active));
         let panic_flag = Arc::new(AtomicBool::new(false));
         let delivery = Arc::new(DeliveryState::default());
+        let queue_path = if options.dry_run || options.once {
+            None
+        } else {
+            Some(EventQueue::default_path()?)
+        };
         let server = start_server(
             options,
             &config,
             &active,
             &dropped,
+            queue_path.as_deref(),
             watcher.shutdown_handle(),
             Arc::clone(&panic_flag),
             Arc::clone(&delivery),
-        );
+        )?;
 
         Ok(Self {
             config_path,
@@ -114,6 +121,7 @@ impl Runtime {
             dropped,
             cooldowns,
             server,
+            queue_path,
             panic_flag,
             delivery,
             dry_run: DryRunNotifier,
@@ -273,15 +281,22 @@ impl Runtime {
                 if !(same_paths && same_dropped && same_capacities) {
                     let dropped = new_dropped.unwrap_or_else(|| Arc::clone(&self.dropped));
                     self.drain_server();
-                    let new_server = start_server(
+                    let new_server = match start_server(
                         self.options,
                         &new_config,
                         &new_active,
                         &dropped,
+                        self.queue_path.as_deref(),
                         self.watcher.shutdown_handle(),
                         Arc::clone(&self.panic_flag),
                         Arc::clone(&self.delivery),
-                    );
+                    ) {
+                        Ok(server) => server,
+                        Err(error) => {
+                            eprintln!("log-notify: queue reload failed: {error}");
+                            return;
+                        }
+                    };
                     self.dropped = dropped;
                     self.server = new_server;
                 }
@@ -369,15 +384,29 @@ fn start_server(
     config: &Config,
     active: &[usize],
     dropped: &Arc<DroppedLog>,
+    queue_path: Option<&Path>,
     shutdown: ShutdownHandle,
     panic_flag: Arc<AtomicBool>,
     delivery: Arc<DeliveryState>,
-) -> Option<Server> {
+) -> Result<Option<Server>, QueueError> {
     if options.dry_run || options.once {
-        return None;
+        return Ok(None);
     }
+    let Some(queue_path) = queue_path else {
+        return Err(QueueError::NoStateDir);
+    };
     let capacities = capacities(config, active);
-    let queue = Arc::new(EventQueue::new(capacities, Arc::clone(dropped)));
+    let active_paths = active
+        .iter()
+        .filter_map(|&index| config.sources.get(index))
+        .map(|source| source.path.clone())
+        .collect();
+    let queue = Arc::new(EventQueue::open(
+        queue_path.to_path_buf(),
+        capacities,
+        active_paths,
+        Arc::clone(dropped),
+    )?);
     let worker = Worker::spawn(
         Arc::clone(&queue),
         Box::new(ZbusNotifier::default()),
@@ -387,7 +416,7 @@ fn start_server(
         Some(shutdown),
         panic_flag,
     );
-    Some(Server { queue, worker })
+    Ok(Some(Server { queue, worker }))
 }
 
 fn dropped_collision(dropped: &DroppedLog, paths: &[PathBuf]) -> Option<PathBuf> {

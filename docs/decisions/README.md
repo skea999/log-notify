@@ -14,5 +14,6 @@
 | [0010](0010-per-source-replaces-id.md) | Per-source `replaces_id` reuse | Accepted |
 | [0011](0011-untrusted-notification-text.md) | Treat notification text as untrusted | Accepted |
 | [0012](0012-bounded-rotation-drain.md) | Bounded retired-inode drain and transactional reload | Accepted |
+| [0013](0013-file-backed-json-queue.md) | One atomic JSON queue file | Accepted |
 
 Accepted ADRs are superseded, not deleted.

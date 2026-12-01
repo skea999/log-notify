@@ -192,7 +192,7 @@ fn run_worker(
     delivery: &DeliveryState,
     in_flight: &Mutex<Option<NotificationEvent>>,
 ) {
-    while let Some(event) = queue.pop() {
+    while let Some((id, event)) = queue.peek() {
         *in_flight
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(event.clone());
@@ -225,17 +225,18 @@ fn run_worker(
             )
         }));
         match delivered {
-            Ok(Some(id)) => {
+            Ok(Some(notification_id)) => {
                 let mut replaces = delivery
                     .replaces
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if critical {
                     replaces.remove(&source);
-                } else if id != 0 {
-                    replaces.insert(source, id);
+                } else if notification_id != 0 {
+                    replaces.insert(source, notification_id);
                 }
                 drop(replaces);
+                queue.ack(id);
             }
             Ok(None) => {
                 delivery
@@ -243,6 +244,7 @@ fn run_worker(
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .remove(&source);
+                queue.ack(id);
             }
             Err(payload) => {
                 *in_flight
