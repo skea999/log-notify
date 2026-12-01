@@ -288,7 +288,10 @@ The ID resets after a delivery failure or when the source is removed.
   reason `source_removed`. A drop record is written and fsynced before the event
   leaves the queue; if that write fails, the event stays queued as
   `drop_pending`. A retry after a lost D-Bus reply can still duplicate one
-  notification; exactly-once across a network reply is not possible.
+  notification; exactly-once across a network reply is not possible. Corrupt
+  queue JSON is preserved as `queue.json.corrupt` and the daemon starts with an
+  empty queue; I/O errors, unsupported versions, and non-regular queue paths
+  stay fatal.
 - **Notification failures.** The worker retries transient D-Bus errors up to 3
   times with 1 s, 2 s, and 4 s backoff. Each call has a 5 s timeout. A missing
   service or exhausted retries drops the event and logs it. Tailing never waits

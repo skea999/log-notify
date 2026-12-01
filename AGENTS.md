@@ -83,7 +83,9 @@ log-notify [--config PATH] [--dry-run] [--once] [--verbose] [--version]
   does not duplicate a notification. If a drop record cannot be written, the
   event stays as `drop_pending` and is retried on the next start.
 - Queue files are mode `0600`, written via temp file + fsync + rename + directory
-  fsync. A corrupt queue is a loud startup error, never silently discarded.
+  fsync. Corrupt queue JSON is preserved as `queue.json.corrupt` and startup
+  continues with an empty queue. I/O errors, unsupported versions, and
+  non-regular queue paths stay fatal.
 - Rotation drains the old inode in bounded batches; the new file opens
   immediately. A missing source keeps its fd and drains on recreation.
 - Notification text is untrusted: escape markup and strip control/bidi

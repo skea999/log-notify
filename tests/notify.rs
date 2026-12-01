@@ -15,7 +15,7 @@ use common::TestDir;
 use log_notify::config::Urgency;
 use log_notify::notify::{
     Delivery, DeliveryState, DropReason, DroppedEvent, DroppedLog, EventQueue, NotificationEvent,
-    Notifier, NotifyError, Sleep, Worker, deliver_event,
+    Notifier, NotifyError, QueueError, Sleep, Worker, deliver_event,
 };
 
 type Calls = Arc<Mutex<Vec<(usize, u32)>>>;
@@ -247,6 +247,88 @@ fn queue_read_failure_records_the_new_event_as_storage_failed() {
     let log = read_log(&path);
     assert!(log.contains("storage_failed"), "{log}");
     assert!(log.contains("\tunrecorded\n"), "{log}");
+}
+
+#[test]
+fn corrupt_queue_is_preserved_and_reset() {
+    let dir = TestDir::new("notify");
+    let (dropped, _) = dropped_log(&dir);
+    let path = dir.file("queue.json");
+    let corrupt = b"{ this is not json";
+    fs::write(&path, corrupt).expect("write corrupt queue");
+
+    let queue =
+        EventQueue::open(path, vec![1], active_paths(1), dropped).expect("reset the corrupt queue");
+    assert!(queue.is_empty());
+
+    let backup = dir.file("queue.json.corrupt");
+    assert_eq!(fs::read(&backup).expect("read backup"), corrupt);
+    let mode = fs::metadata(&backup)
+        .expect("backup metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600);
+
+    queue.push(event(0, "after-reset"));
+    assert_eq!(queue.len(), 1);
+}
+
+#[test]
+fn second_corrupt_queue_overwrites_the_backup() {
+    let dir = TestDir::new("notify");
+    let path = dir.file("queue.json");
+    let backup = dir.file("queue.json.corrupt");
+
+    fs::write(&path, b"first corruption").expect("write first corrupt queue");
+    let (dropped, _) = dropped_log(&dir);
+    let first = EventQueue::open(path.clone(), vec![1], active_paths(1), dropped)
+        .expect("reset the first corrupt queue");
+    drop(first);
+
+    fs::write(&path, b"second corruption").expect("write second corrupt queue");
+    let (dropped, _) = dropped_log(&dir);
+    let second = EventQueue::open(path, vec![1], active_paths(1), dropped)
+        .expect("reset the second corrupt queue");
+    drop(second);
+
+    assert_eq!(
+        fs::read(&backup).expect("read backup"),
+        b"second corruption"
+    );
+}
+
+#[test]
+fn unsupported_queue_version_fails_without_reset() {
+    let dir = TestDir::new("notify");
+    let (dropped, _) = dropped_log(&dir);
+    let path = dir.file("queue.json");
+    let payload = br#"{"version":99,"next_id":1,"events":[]}"#;
+    fs::write(&path, payload).expect("write future queue");
+
+    let result = EventQueue::open(path.clone(), vec![1], active_paths(1), dropped);
+    assert!(matches!(
+        result,
+        Err(QueueError::UnsupportedVersion { version: 99, .. })
+    ));
+    assert_eq!(fs::read(&path).expect("read queue"), payload);
+    assert!(!dir.file("queue.json.corrupt").exists());
+}
+
+#[test]
+fn unreadable_queue_fails_without_reset() {
+    let dir = TestDir::new("notify");
+    let (dropped, _) = dropped_log(&dir);
+    let path = dir.file("queue.json");
+    fs::write(&path, br#"{"version":1,"next_id":1,"events":[]}"#).expect("write queue");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).expect("chmod 000");
+
+    let result = EventQueue::open(path.clone(), vec![1], active_paths(1), dropped);
+    assert!(matches!(result, Err(QueueError::Io { .. })));
+    assert!(path.exists());
+    assert!(!dir.file("queue.json.corrupt").exists());
+
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("restore mode");
 }
 
 #[test]

@@ -11,9 +11,9 @@
 //! records it as `delivery_unconfirmed` and does not retry it.
 
 use std::collections::VecDeque;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -125,7 +125,9 @@ pub struct EventQueue {
 impl EventQueue {
     /// Open or create the queue file and remap persisted events to the current
     /// source order by path. Events whose source no longer exists are dropped
-    /// with reason `source_removed`.
+    /// with reason `source_removed`. A corrupt JSON file is preserved as
+    /// `<queue>.corrupt` and replaced with an empty queue; other queue errors
+    /// stay fatal.
     pub fn open(
         path: PathBuf,
         capacities: Vec<usize>,
@@ -144,6 +146,7 @@ impl EventQueue {
             ready: Condvar::new(),
             stopped: Arc::new(AtomicBool::new(false)),
         };
+        queue.recover_corrupt_queue()?;
         queue.remap_and_save()?;
         Ok(queue)
     }
@@ -409,6 +412,59 @@ impl EventQueue {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// Preserve a corrupt JSON queue and let startup continue with an empty
+    /// one. An I/O error, an unsupported version, or a non-regular path is not
+    /// corruption: those stay fatal so a valid queue is never discarded.
+    fn recover_corrupt_queue(&self) -> Result<(), QueueError> {
+        if !self.path.exists() {
+            return Ok(());
+        }
+        let Err(error @ QueueError::Json { .. }) = self.load() else {
+            return Ok(());
+        };
+        let backup = self.corrupt_backup_path();
+        fs::rename(&self.path, &backup).map_err(|source| QueueError::Io {
+            path: self.path.clone(),
+            source,
+        })?;
+        fs::set_permissions(&backup, Permissions::from_mode(0o600)).map_err(|source| {
+            QueueError::Io {
+                path: backup.clone(),
+                source,
+            }
+        })?;
+        File::open(&backup)
+            .and_then(|file| file.sync_all())
+            .map_err(|source| QueueError::Io {
+                path: backup.clone(),
+                source,
+            })?;
+        if let Some(parent) = self
+            .path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            File::open(parent)
+                .and_then(|directory| directory.sync_all())
+                .map_err(|source| QueueError::Io {
+                    path: parent.to_path_buf(),
+                    source,
+                })?;
+        }
+        eprintln!(
+            "log-notify: {error}; preserved as {}; starting with an empty queue",
+            backup.display()
+        );
+        Ok(())
+    }
+
+    /// Fixed backup path, overwritten on each reset so resets cannot accumulate.
+    fn corrupt_backup_path(&self) -> PathBuf {
+        let mut backup = self.path.as_os_str().to_os_string();
+        backup.push(".corrupt");
+        PathBuf::from(backup)
     }
 
     fn remap_and_save(&self) -> Result<(), QueueError> {

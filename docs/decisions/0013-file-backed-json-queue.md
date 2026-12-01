@@ -40,8 +40,11 @@ an in-memory list.
   maximum `100`, oldest same-source pending event recorded and removed first.
   In-flight events are never evicted; if only in-flight events remain, the new
   event is recorded as `queue_full`.
-- A missing queue file starts empty. A corrupt or unreadable queue is a loud
-  startup error; it is never silently discarded.
+- A missing queue file starts empty. Corrupt queue JSON is preserved as one
+  fixed `queue.json.corrupt` backup (overwritten on each reset) and startup
+  continues with an empty queue. The queued events in the corrupt file are not
+  delivered, so the backup is the record. I/O errors, unsupported versions, and
+  non-regular paths stay fatal; they are not corruption.
 - SIGTERM/SIGINT leave queued events on disk for the next start. Reload drains
   the old worker with a bounded wait.
 - The queue write/fsync runs on the enqueue path. It can delay event processing;
@@ -78,5 +81,6 @@ an in-memory list.
 - fsync latency is visible on the enqueue path. This is a deliberate trade-off.
 - The queue file contains raw log text; mode `0600` and the user-owned state
   directory are part of its protection.
-- A corrupt queue stops startup with a precise error instead of silently losing
-  pending alerts.
+- Corrupt queue JSON is preserved and startup continues with an empty queue.
+  Other queue failures stop startup with a precise error and leave the file
+  untouched. A single fixed backup prevents resets from accumulating.

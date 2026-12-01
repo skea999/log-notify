@@ -102,7 +102,9 @@ second implementation that prints events to stdout and never starts the worker.
 8. Open the queue file under `$XDG_STATE_HOME/log-notify/queue.json`
    (`$HOME/.local/state/log-notify/queue.json` fallback). Remap persisted events
    by source path; drop vanished sources with reason `source_removed`. A missing
-   file starts empty; a corrupt file is a loud startup error.
+   file starts empty. Corrupt JSON is preserved as `queue.json.corrupt` and
+   replaced with an empty queue; I/O errors, unsupported versions, and
+   non-regular paths are fatal.
 9. Start the notifier worker and add inotify watches.
 10. Enter the event loop. Install SIGTERM/SIGINT handlers before or during
     startup so a fast service stop does not hang.
@@ -314,7 +316,8 @@ Per-source, monotonic clock, no persistence.
 | Inode changes | Open the new file, drain the old inode in bounded batches | Decided |
 | Queue full | Record oldest pending of same source, log `queue_full`, then remove it | Decided |
 | Queue file missing | Start with an empty queue | Decided |
-| Queue file corrupt or unreadable at startup | Exit non-zero with the queue path | Decided |
+| Queue JSON corrupt at startup | Preserve as `queue.json.corrupt`, start with an empty queue | Decided |
+| Queue unreadable, wrong version, or non-regular at startup | Exit non-zero with the queue path | Decided |
 | Queue file unreadable at runtime | Record the new event as `storage_failed`, keep running | Decided |
 | Persisted source removed | Drop event, log `source_removed` | Decided |
 | Notification service absent | Drop, log `no_service`, keep tailing | Decided |
