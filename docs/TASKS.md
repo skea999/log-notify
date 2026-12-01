@@ -50,6 +50,8 @@ None.
   symlink watches, and regression tests.
 - CI image pinned to Alpine 3.24 stable with a non-root runtime user; no
   `@edge` packages.
+- `v0.2.2` released 2026-12-01; tag CI `46626862977` green; flake pinned by
+  `98d7c9e`.
 
 ## Done after v0.2.0
 

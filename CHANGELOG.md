@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file (Keep a Changelo
 
 ## [0.2.2] — 2026-12-01
 
+### Release
+
+- Tag `v0.2.2` published: static musl tarball + sha256 and Nix flake source + sha256.
+- Tag CI `46626862977` green: verify, release, and Nix jobs.
+- `nix/binary.nix` pinned on main by commit `98d7c9e`.
+
 ### Fixed
 
 - Bound retired-inode rotation drain to `READ_BUDGET_BYTES` and a line cap per wake; open the new file immediately and keep the old tailer in a draining state. A missing/recreated source no longer drops unread old-inode lines.

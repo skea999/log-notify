@@ -1,10 +1,10 @@
 {
   "goal": "log-notify v0.1: Rust daemon that tails configured log files, matches per-source regexes, and emits freedesktop notifications through D-Bus with reliable bounded delivery.",
-  "status": "v0.2.2-tagged-locally-push-blocked",
+  "status": "v0.2.2-released-2026-12-01",
   "active_goals": [
     "v0.2.1 released 2026-12-01.",
-    "v0.2.2 review hardening implemented on main (uncommitted): bounded drain, transactional reload, worker lifecycle, notification sanitization, non-regular rejection, path identity, symlink watches.",
-    "Pass 3 independent review completed; full containerized verify passes on v0.2.2."
+    "v0.2.2 released 2026-12-01 with bounded drain, transactional reload, worker lifecycle, notification sanitization, non-regular source rejection, path identity, and symlink watches.",
+    "CI image is Alpine 3.24 stable, digest-pinned, non-root; dinit packaging unchanged."
   ],
   "decisions": [
     "Rust stable, edition 2024, single binary, Linux only, synchronous main loop, inotify-driven with no polling.",
@@ -70,7 +70,10 @@
     "Reload is transactional and drains the old worker; joins are bounded and a runtime-wide panic flag forces non-zero exit.",
     "Notification text is escaped and control/bidi stripped; dry-run never creates the dropped log.",
     "Source/dropped-log paths are absolute and canonicalized; dev/ino collision checks run at startup, reload, and runtime.",
-    "Service files remain user-session only; OpenRC refuses root, systemd sets ConditionUser=!root."
+    "Service files remain user-session only; OpenRC refuses root, systemd sets ConditionUser=!root.",
+    "v0.2.2 tag CI 46626862977 green; release assets published; nix/binary.nix pinned by 98d7c9e.",
+    "CI uses Alpine 3.24 stable (digest-pinned) with exact top-level package versions and pinned upstream cargo-machete/gitleaks; no @edge.",
+    "cargo-geiger is not available in stable Alpine; the compile-time forbid(unsafe_code) lint remains the unsafe-code gate."
   ],
   "risks": [
     "Watcher warnings are not yet printed by a CLI; T10 must consume them.",
@@ -80,8 +83,6 @@
     "Session-memory scripts fail on this host with Nix libc relocation errors; context-mode ctx_* tools and this state file are the working alternative."
   ],
   "next_actions": [
-    "Unlock the login keyring or provide a GitHub token, then push main and tag v0.2.2.",
-    "Confirm tag CI, release assets, and nix/binary.nix pin.",
-    "Record release CI/pin in CHANGELOG and state."
+    "Monitor optional follow-ups; no release action pending."
   ]
 }
