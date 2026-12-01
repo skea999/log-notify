@@ -6,10 +6,9 @@
 #   podman run --rm --network=host -v "$PWD:/work" -w /work \
 #     -e CARGO_HOME=/work/artifacts/cargo-home log-notify-ci:ci sh scripts/verify.sh
 #
-# Alpine 3.24 is pinned by digest. Every top-level package is pinned to the
-# stable-branch version; @edge is not used. cargo-machete and gitleaks are
-# installed from pinned upstream releases because Alpine stable does not ship
-# them.
+# Alpine 3.24 is pinned by digest. Top-level packages are pinned to stable
+# versions. Only the three tools missing from stable are fetched from
+# edge/testing, by exact version; edge is not a global repository.
 FROM alpine:3.24@sha256:c26612752c78b18faacd63c7d50f4592c2e7b0f25e0e20e82bd74e465c57ab0d
 
 RUN apk add --no-cache \
@@ -46,16 +45,14 @@ RUN rustup-init -y --no-modify-path --profile minimal \
     --default-toolchain 1.99.1 -c clippy -c rustfmt \
     && chmod -R a+rX /usr/local/rustup /usr/local/cargo
 
-# Alpine stable does not package these tools. Pin the exact crates.io releases.
-RUN cargo install cargo-machete --version 0.10.1 --locked \
-    && rm -rf /usr/local/cargo/registry /usr/local/cargo/git
-
-# Alpine stable does not package gitleaks. Verify the pinned release tarball.
-RUN curl -fsSL -o /tmp/gitleaks.tar.gz \
-      https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
-    && echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  /tmp/gitleaks.tar.gz" | sha256sum -c - \
-    && tar -xzf /tmp/gitleaks.tar.gz -C /usr/local/bin gitleaks \
-    && rm -f /tmp/gitleaks.tar.gz
+# Alpine stable does not package these three tools. Fetch only them from
+# edge/testing, by exact version; do not add edge as a global repository.
+RUN apk add --no-cache \
+      --repository https://dl-cdn.alpinelinux.org/alpine/edge/testing \
+      cargo-geiger=0.13.0-r0 \
+      cargo-machete=0.9.2-r0 \
+      gitleaks=8.30.1-r2 \
+    && rm -rf /var/cache/apk/*
 
 # Pinned npm tools: clone detection and docs lint.
 RUN npm install -g jscpd@4.3.0 markdownlint-cli2@0.24.0 \

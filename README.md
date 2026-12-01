@@ -9,8 +9,8 @@ desktop notifications.
 security control: it reads logs, reports matches, and keeps running when the
 desktop notification service is absent.
 
-**Status:** v0.2.2 released on 2026-12-01. Release assets:
-[`v0.2.2`](https://github.com/skea999/log-notify/releases/tag/v0.2.2).
+**Status:** v0.2.3 released on 2026-12-01. Release assets:
+[`v0.2.3`](https://github.com/skea999/log-notify/releases/tag/v0.2.3).
 
 ## Overview
 
@@ -362,8 +362,8 @@ Quality gates run inside the CI container; the host toolchain is not used:
 scripts/dev.sh image      # build log-notify-ci:ci
 scripts/dev.sh check      # fmt + clippy-driven test gate
 scripts/dev.sh static     # typos, shellcheck, shfmt, taplo, actionlint,
-                         # zizmor, gitleaks, cargo-deny, cargo-audit,
-                         # cargo-machete, jscpd, SBOM
+                         # zizmor, gitleaks, cargo-geiger, cargo-deny,
+                         # cargo-audit, cargo-machete, jscpd, SBOM
 scripts/dev.sh docs       # markdownlint-cli2
 scripts/dev.sh verify     # static + docs + static-musl release package
 ```

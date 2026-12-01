@@ -167,23 +167,35 @@ fn run_worker(
         } else {
             replaces.get(&source).copied().unwrap_or(0)
         };
-        match deliver_event(
-            notifier.as_mut(),
-            dropped,
-            sleeper,
-            event,
-            replaces_id,
-            stopped,
-        ) {
-            Some(id) => {
+        let event_for_log = event.clone();
+        let delivered = catch_unwind(AssertUnwindSafe(|| {
+            deliver_event(
+                notifier.as_mut(),
+                dropped,
+                sleeper,
+                event,
+                replaces_id,
+                stopped,
+            )
+        }));
+        match delivered {
+            Ok(Some(id)) => {
                 if critical {
                     replaces.remove(&source);
                 } else if id != 0 {
                     replaces.insert(source, id);
                 }
             }
-            None => {
+            Ok(None) => {
                 replaces.remove(&source);
+            }
+            Err(payload) => {
+                dropped.log(&DroppedEvent {
+                    event: event_for_log,
+                    reason: DropReason::NotifyFailed,
+                    detail: Some("notifier worker panicked".to_owned()),
+                });
+                std::panic::resume_unwind(payload);
             }
         }
     }

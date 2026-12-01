@@ -19,6 +19,16 @@ fn config_with(
     summary: &str,
     dropped: &std::path::Path,
 ) -> (std::path::PathBuf, std::path::PathBuf) {
+    config_with_cap(dir, pattern, summary, dropped, 8192)
+}
+
+fn config_with_cap(
+    dir: &TestDir,
+    pattern: &str,
+    summary: &str,
+    dropped: &std::path::Path,
+    line_cap: usize,
+) -> (std::path::PathBuf, std::path::PathBuf) {
     let log = dir.file("app.log");
     fs::write(&log, b"").expect("create log");
     let config = dir.file("log-notify.toml");
@@ -26,7 +36,7 @@ fn config_with(
     let text = format!(
         r#"
 [general]
-line_cap_bytes = 8192
+line_cap_bytes = {}
 dropped_log = "{}"
 
 [[source]]
@@ -36,6 +46,7 @@ summary = "{}"
 body = "{{line}}"
 urgency = "critical"
 "#,
+        line_cap,
         dropped.display(),
         log.display(),
         pattern,
@@ -94,6 +105,15 @@ fn spawn_notify(dir: &TestDir, config: &std::path::Path, args: &[&str]) -> Child
         command.arg(arg);
     }
     command.spawn().expect("spawn binary")
+}
+
+fn run_config(dir: &TestDir, config: &std::path::Path) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_log-notify"))
+        .arg("--config")
+        .arg(config)
+        .env("XDG_RUNTIME_DIR", dir.path())
+        .output()
+        .expect("run binary")
 }
 
 fn start_notify(dir: &TestDir, config: &std::path::Path) -> Child {
@@ -206,6 +226,7 @@ fn dry_run_reload_does_not_create_the_dropped_log() {
     kill_process(pid, Signal::TERM).expect("send SIGTERM");
     let (status, _stdout, stderr) = wait_with_timeout(child, Duration::from_secs(10));
     assert!(status.success(), "{stderr}");
+    assert!(stderr.contains("config reloaded"), "{stderr}");
     assert!(!first.exists(), "dry-run created the first dropped log");
     assert!(!second.exists(), "dry-run created the reloaded dropped log");
 }
@@ -247,6 +268,39 @@ fn unsafe_xdg_runtime_dir_is_rejected() {
 }
 
 #[test]
+fn hardlink_source_alias_is_rejected() {
+    let dir = TestDir::new("cli");
+    let first = dir.file("first.log");
+    let second = dir.file("second.log");
+    fs::write(&first, b"").expect("create first");
+    fs::hard_link(&first, &second).expect("hardlink source");
+    let config = dir.file("log-notify.toml");
+    let dropped = dir.file("dropped.log");
+    let text = format!(
+        r#"
+[general]
+dropped_log = "{}"
+[[source]]
+path = "{}"
+pattern = "x"
+summary = "a"
+[[source]]
+path = "{}"
+pattern = "y"
+summary = "b"
+"#,
+        dropped.display(),
+        first.display(),
+        second.display()
+    );
+    fs::write(&config, text).expect("write config");
+    let output = run_config(&dir, &config);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("same file"), "{stderr}");
+}
+
+#[test]
 fn hardlink_dropped_log_alias_is_rejected() {
     let dir = TestDir::new("cli");
     let dropped = dir.file("dropped.log");
@@ -257,12 +311,7 @@ fn hardlink_dropped_log_alias_is_rejected() {
         .mode()
         & 0o777;
     fs::hard_link(&log, &dropped).expect("hardlink dropped log");
-    let output = Command::new(env!("CARGO_BIN_EXE_log-notify"))
-        .arg("--config")
-        .arg(&config)
-        .env("XDG_RUNTIME_DIR", dir.path())
-        .output()
-        .expect("run binary");
+    let output = run_config(&dir, &config);
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("aliases source"), "{stderr}");
@@ -275,6 +324,21 @@ fn hardlink_dropped_log_alias_is_rejected() {
         mode_after, mode_before,
         "rejected alias changed source mode"
     );
+}
+
+#[test]
+fn dry_run_marks_a_capped_line_truncated() {
+    let dir = TestDir::new("cli");
+    let dropped = dir.file("dropped.log");
+    let (config, log) = config_with_cap(&dir, "^123", "found", &dropped, 8);
+    let child = spawn_notify(&dir, &config, &["--dry-run", "--once"]);
+    thread::sleep(Duration::from_millis(750));
+    append(&log, b"123456789012\n");
+    let (status, stdout, stderr) = wait_with_timeout(child, Duration::from_secs(10));
+    assert!(status.success(), "{stderr}");
+    assert!(stdout.contains("[truncated]"), "{stdout}");
+    assert!(stdout.contains("12345678"), "{stdout}");
+    assert!(!stdout.contains("9012"), "{stdout}");
 }
 
 #[test]

@@ -1,6 +1,6 @@
 # Tasks — log-notify
 
-**Milestone**: v0.2.2 released 2026-12-01
+**Milestone**: v0.2.3 released 2026-12-01
 **Updated**: 2026-11-30
 
 Canonical task list: [`tasks/todo.md`](../tasks/todo.md).
@@ -48,8 +48,10 @@ None.
 - `v0.2.2` review hardening: bounded drain, transactional reload, worker
   lifecycle, notification sanitization, non-regular sources, path identity,
   symlink watches, and regression tests.
-- CI image pinned to Alpine 3.24 stable with a non-root runtime user; no
-  `@edge` packages.
+- CI image pinned to Alpine 3.24 stable with a non-root runtime user; the three
+  tools missing from stable come from edge/testing only, pinned.
+- `v0.2.3` restored the full CI tool gate and added the remaining regression
+  tests (126 total).
 - `v0.2.2` released 2026-12-01; tag CI `46626862977` green; flake pinned by
   `98d7c9e`.
 

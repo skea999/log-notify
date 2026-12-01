@@ -1,5 +1,6 @@
 //! Daemon runtime: config state, watcher, queue/worker, and reload.
 
+use std::collections::HashSet;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
@@ -69,6 +70,14 @@ impl Runtime {
         let paths = source_paths(&config, &active);
         let lock = Lock::acquire_default()?;
         let watcher = Watcher::new(&paths, config.general.line_cap_bytes)?;
+        if let Some((first, second)) = duplicate_source_identity(&watcher) {
+            return Err(format!(
+                "sources {} and {} resolve to the same file",
+                first.display(),
+                second.display()
+            )
+            .into());
+        }
         install_signal_handlers(&watcher)?;
         let dropped = if options.dry_run {
             Arc::new(DroppedLog::stderr())
@@ -217,6 +226,14 @@ impl Runtime {
                     return;
                 }
                 let new_paths = source_paths(&new_config, &new_active);
+                if let Some((first, second)) = duplicate_path_identity(&new_paths) {
+                    eprintln!(
+                        "log-notify: reload rejected: sources {} and {} resolve to the same file",
+                        first.display(),
+                        second.display()
+                    );
+                    return;
+                }
                 let same_paths = new_paths == self.paths;
                 let same_dropped =
                     new_config.general.dropped_log == self.config.general.dropped_log;
@@ -372,6 +389,44 @@ fn dropped_collision(dropped: &DroppedLog, paths: &[PathBuf]) -> Option<PathBuf>
         let metadata = fs::metadata(path).ok()?;
         (metadata.dev() == dropped_dev && metadata.ino() == dropped_ino).then(|| path.clone())
     })
+}
+
+fn duplicate_source_identity(watcher: &Watcher) -> Option<(PathBuf, PathBuf)> {
+    let mut seen = HashSet::new();
+    for (path, dev, ino) in watcher.source_identities() {
+        if !seen.insert((dev, ino)) {
+            let first = watcher
+                .source_identities()
+                .into_iter()
+                .find(|(_, first_dev, first_ino)| *first_dev == dev && *first_ino == ino)
+                .map(|(first_path, _, _)| first_path)
+                .unwrap_or_default();
+            return Some((first, path));
+        }
+    }
+    None
+}
+
+fn duplicate_path_identity(paths: &[PathBuf]) -> Option<(PathBuf, PathBuf)> {
+    let mut seen: HashSet<(u64, u64)> = HashSet::new();
+    for path in paths {
+        let Ok(metadata) = fs::metadata(path) else {
+            continue;
+        };
+        let identity = (metadata.dev(), metadata.ino());
+        if !seen.insert(identity) {
+            let first = paths
+                .iter()
+                .find(|candidate| {
+                    fs::metadata(candidate)
+                        .is_ok_and(|meta| meta.dev() == identity.0 && meta.ino() == identity.1)
+                })
+                .cloned()
+                .unwrap_or_default();
+            return Some((first, path.clone()));
+        }
+    }
+    None
 }
 
 fn install_signal_handlers(watcher: &Watcher) -> Result<(), Box<dyn std::error::Error>> {

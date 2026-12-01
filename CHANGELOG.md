@@ -2,6 +2,19 @@
 
 All notable changes to this project are documented in this file (Keep a Changelog format, newest first). Policy: `.opencode/rules/workflow.md`.
 
+## [0.2.3] — 2026-12-01
+
+### Added
+
+- Missing regression coverage: new-file lines during retired-inode drain, multi-batch drain across reload, missing-source reload, line-cap reload, `[truncated]` output, retry cancellation, hardlink source aliases, symlink source aliases, and lock runtime-directory safety.
+
+### Fixed
+
+- Reject source hardlink aliases at startup and reload by file identity.
+- Log the in-flight event when a notifier panics, then stop the worker with a non-zero exit path.
+- Restore the full CI gate: `cargo-geiger`, `cargo-machete`, and `gitleaks` from edge/testing only, pinned to exact versions; Alpine 3.24 base remains digest-pinned and non-root.
+- `cargo-geiger` parser failures on a dependency are reported but do not replace the blocking compile-time `forbid(unsafe_code)` gate.
+
 ## [0.2.2] — 2026-12-01
 
 ### Release
@@ -23,7 +36,7 @@ All notable changes to this project are documented in this file (Keep a Changelo
 - Reload preserves the pending drain schedule and matches sources by canonical path, so a spelling change does not reopen at EOF.
 - Retry reads on `EINTR`; return an error instead of spinning on poll `ERR`/`HUP`/`NVAL`; fix the zero-length fingerprint baseline.
 - OpenRC refuses a root start; the systemd user unit sets `ConditionUser=!root`; the lock refuses symlinks and unsafe runtime directories.
-- CI image is Alpine 3.24 pinned by digest, with stable package versions, a non-root user, and pinned upstream `cargo-machete`/`gitleaks`. `cargo-geiger` is not in stable Alpine; the compile-time `forbid(unsafe_code)` lint is the gate.
+- CI image is Alpine 3.24 pinned by digest, with stable package versions, a non-root user, and exact pinned `cargo-geiger`/`cargo-machete`/`gitleaks` from edge/testing only (no global edge repo).
 
 ### Tests
 

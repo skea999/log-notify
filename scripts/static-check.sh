@@ -63,7 +63,13 @@ repo_group() {
 
 sast_group() {
   need gitleaks && run gitleaks detect --source "$ROOT" --log-opts=--all --redact --no-banner
-  step "unsafe_code: compile-time forbid is the gate (no cargo-geiger in stable Alpine)"
+  if need cargo-geiger; then
+    step "cargo-geiger report (compile-time unsafe_code=forbid is the gate)"
+    if ! cargo geiger --all-features --output-format Json \
+      >"$RUN_DIR/static/geiger-log-notify.json"; then
+      step "cargo-geiger report unavailable for a dependency; continuing (compile-time forbid is the gate)"
+    fi
+  fi
 }
 
 deps_group() {

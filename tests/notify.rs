@@ -66,6 +66,14 @@ impl Sleep for FakeSleep {
     }
 }
 
+struct CancelSleep(Arc<AtomicBool>);
+
+impl Sleep for CancelSleep {
+    fn sleep(&self, _duration: Duration) {
+        self.0.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
 fn event(source: usize, body: &str) -> NotificationEvent {
     event_with_urgency(source, body, Urgency::Normal)
 }
@@ -318,6 +326,30 @@ fn cancelled_delivery_does_not_call_the_notifier() {
 }
 
 #[test]
+fn cancellation_during_retry_stops_before_next_call() {
+    let dir = TestDir::new("notify");
+    let (dropped, path) = dropped_log(&dir);
+    let (mut notifier, calls) = FakeNotifier::new(vec![
+        Err(NotifyError::Transient("temporary".to_owned())),
+        Ok(9),
+    ]);
+    let stopped = Arc::new(AtomicBool::new(false));
+    let sleeper = CancelSleep(Arc::clone(&stopped));
+    let result = deliver_event(
+        &mut notifier,
+        &dropped,
+        &sleeper,
+        event(0, "hello"),
+        0,
+        &stopped,
+    );
+    assert!(result.is_none());
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    let log = read_log(&path);
+    assert!(log.contains("shutdown"), "{log}");
+}
+
+#[test]
 fn retry_resets_the_replacement_id() {
     let dir = TestDir::new("notify");
     let (dropped, _path) = dropped_log(&dir);
@@ -378,6 +410,9 @@ fn worker_panic_sets_the_flag_and_stops() {
     worker.drain();
     assert!(worker.has_panicked());
     assert!(panicked.load(std::sync::atomic::Ordering::Acquire));
+    let dropped = fs::read_to_string(dir.file("dropped.log")).expect("dropped log");
+    assert!(dropped.contains("notify_failed"), "{dropped}");
+    assert!(dropped.contains("panicked"), "{dropped}");
 }
 
 #[test]

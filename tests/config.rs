@@ -357,6 +357,37 @@ summary = "s"
 }
 
 #[test]
+fn rejects_symlink_source_alias() {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("artifacts/tests/config")
+        .join(format!("alias-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).expect("create alias dir");
+    let target = base.join("target.log");
+    std::fs::write(&target, b"").expect("create target");
+    let link = base.join("link.log");
+    std::os::unix::fs::symlink(&target, &link).expect("symlink source");
+    let text = format!(
+        r#"
+[[source]]
+path = "{}"
+pattern = "x"
+summary = "s"
+[[source]]
+path = "{}"
+pattern = "y"
+summary = "t"
+"#,
+        target.display(),
+        link.display()
+    );
+    let err = Config::parse(Path::new("test.toml"), &text).expect_err("symlink alias");
+    assert!(matches!(err, ConfigError::Validation { .. }));
+    assert!(format!("{err}").contains("duplicate path"));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
 fn rejects_root_parent_alias() {
     let text = r#"
 [[source]]

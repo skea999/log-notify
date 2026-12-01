@@ -113,6 +113,44 @@ fn replace_with_empty(dir: &TestDir, path: &std::path::Path) {
     fs::rename(&replacement, path).expect("replace file");
 }
 
+fn append_bulk(path: &std::path::Path, total_lines: usize, line_text: &str) {
+    let mut bulk = String::with_capacity(total_lines * line_text.len());
+    for _ in 0..total_lines {
+        bulk.push_str(line_text);
+    }
+    append(path, bulk.as_bytes());
+}
+
+fn begin_bulk_replacement(
+    dir: &TestDir,
+    path: &std::path::Path,
+    watcher: &mut Watcher,
+    total_lines: usize,
+    line_text: &str,
+) -> Vec<TailedLine> {
+    append_bulk(path, total_lines, line_text);
+    replace_with_empty(dir, path);
+    let first = watcher.wait().expect("first old batch");
+    let Wake::Lines(lines) = first else {
+        panic!("expected old lines, got {first:?}");
+    };
+    lines
+}
+
+fn bulk_fixture(dir: &TestDir, filler: char) -> (PathBuf, Watcher, usize, String) {
+    let (path, mut watcher) = ready_watcher(dir);
+    first_line(&mut watcher, &path);
+    let total_lines = 2000;
+    let line_text = format!("{}\n", filler.to_string().repeat(2047));
+    (path, watcher, total_lines, line_text)
+}
+
+fn reconfigure_same(watcher: &mut Watcher, path: &PathBuf, line_cap: usize) {
+    watcher
+        .reconfigure(std::slice::from_ref(path), line_cap)
+        .expect("reconfigure");
+}
+
 #[test]
 fn emits_appended_line() {
     let dir = TestDir::new("watch");
@@ -296,13 +334,8 @@ fn inode_replacement_drain_is_bounded() {
     let (path, mut watcher) = ready_watcher(&dir);
     first_line(&mut watcher, &path);
 
-    let mut bulk = String::with_capacity(1_200_000);
     let total_lines = 20_000;
-    for _ in 0..total_lines {
-        bulk.push_str("0123456789\n");
-    }
-    append(&path, bulk.as_bytes());
-
+    append_bulk(&path, total_lines, "0123456789\n");
     replace_with_empty(&dir, &path);
 
     let (first_batch, seen) = drain_all(&mut watcher, total_lines);
@@ -313,16 +346,8 @@ fn inode_replacement_drain_is_bounded() {
 #[test]
 fn inode_replacement_honors_byte_budget() {
     let dir = TestDir::new("watch");
-    let (path, mut watcher) = ready_watcher(&dir);
-    first_line(&mut watcher, &path);
-
-    let total_lines = 2000;
-    let line_text = format!("{}\n", "x".repeat(2047));
-    let mut bulk = String::with_capacity(total_lines * line_text.len());
-    for _ in 0..total_lines {
-        bulk.push_str(&line_text);
-    }
-    append(&path, bulk.as_bytes());
+    let (path, mut watcher, total_lines, line_text) = bulk_fixture(&dir, 'x');
+    append_bulk(&path, total_lines, &line_text);
     replace_with_empty(&dir, &path);
 
     let (first_batch, seen) = drain_all(&mut watcher, total_lines);
@@ -331,6 +356,96 @@ fn inode_replacement_honors_byte_budget() {
         "byte budget did not split the first batch"
     );
     assert_eq!(seen, total_lines);
+}
+
+#[test]
+fn new_file_lines_survive_old_inode_drain() {
+    let dir = TestDir::new("watch");
+    let (path, mut watcher, total_lines, line_text) = bulk_fixture(&dir, 'y');
+    let first_lines = begin_bulk_replacement(&dir, &path, &mut watcher, total_lines, &line_text);
+    trigger_shutdown_after(&watcher, 2);
+    append(&path, b"new-during-drain\n");
+
+    let mut old_seen = first_lines.len();
+    let mut new_seen = false;
+    while old_seen < total_lines || !new_seen {
+        match watcher.wait().expect("drain and new file") {
+            Wake::Lines(lines) => {
+                for line in lines {
+                    if line.line.text == "new-during-drain" {
+                        new_seen = true;
+                    } else {
+                        old_seen += 1;
+                    }
+                }
+            }
+            other => panic!("unexpected wake: {other:?}"),
+        }
+    }
+    assert_eq!(old_seen, total_lines);
+    assert!(new_seen);
+}
+
+#[test]
+fn reload_preserves_multibatch_drain() {
+    let dir = TestDir::new("watch");
+    let (path, mut watcher, total_lines, line_text) = bulk_fixture(&dir, 'z');
+    let first_lines = begin_bulk_replacement(&dir, &path, &mut watcher, total_lines, &line_text);
+    reconfigure_same(&mut watcher, &path, 8192);
+    trigger_shutdown_after(&watcher, 2);
+
+    let mut seen = first_lines.len();
+    while seen < total_lines {
+        match watcher.wait().expect("continue drain") {
+            Wake::Lines(lines) => seen += lines.len(),
+            other => panic!("unexpected wake: {other:?}"),
+        }
+    }
+    assert_eq!(seen, total_lines);
+}
+
+#[test]
+fn reload_adds_a_missing_source_and_opens_it_later() {
+    let dir = TestDir::new("watch");
+    let (path, mut watcher) = ready_watcher(&dir);
+    first_line(&mut watcher, &path);
+    let late = dir.file("late.log");
+
+    watcher
+        .reconfigure(&[path.clone(), late.clone()], 8192)
+        .expect("reconfigure missing source");
+    assert!(
+        watcher
+            .take_warnings()
+            .iter()
+            .any(|warning| warning.contains("not found"))
+    );
+
+    fs::write(&late, b"").expect("create late source");
+    assert_eq!(watcher.wait().expect("creation event"), Wake::Idle);
+    append(&late, b"late-line\n");
+    let found = lines(watcher.wait().expect("late source line"));
+    assert!(found.contains(&TailedLine {
+        source: 1,
+        line: line("late-line", false),
+    }));
+}
+
+#[test]
+fn reload_applies_a_new_line_cap() {
+    let dir = TestDir::new("watch");
+    let (path, mut watcher) = ready_watcher(&dir);
+    first_line(&mut watcher, &path);
+    reconfigure_same(&mut watcher, &path, 8);
+    append(&path, b"123456789012\n");
+    let lines = lines(watcher.wait().expect("capped line"));
+    assert_eq!(
+        lines,
+        vec![TailedLine {
+            source: 0,
+            line: line("12345678", true),
+        }]
+    );
 }
 
 #[test]
@@ -396,9 +511,7 @@ fn reconfigure_preserves_offsets_for_unchanged_sources() {
     let (path, mut watcher) = ready_watcher(&dir);
     first_line(&mut watcher, &path);
 
-    watcher
-        .reconfigure(std::slice::from_ref(&path), 8192)
-        .expect("reconfigure");
+    reconfigure_same(&mut watcher, &path, 8192);
     append(&path, b"two\n");
 
     expect_line(watcher.wait().expect("line after reload"), "two");

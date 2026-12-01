@@ -483,3 +483,11 @@ bus. The release tarball includes them.
 - [x] Symlink target watch; poll control priority; EINTR; fingerprint.
 - [x] Unit/integration tests and containerized verify.
 - [x] Tag `v0.2.2` after final review.
+
+## v0.2.3 CI gate and regression coverage
+
+- [x] Restore `cargo-geiger`, `cargo-machete`, and `gitleaks` gates.
+- [x] Fetch only those three tools from pinned edge/testing; keep Alpine 3.24 base.
+- [x] Add missing rotation, reload, panic, alias, lock, cooldown, truncation, and cancellation tests.
+- [x] Run 126 blocking tests plus full static, docs, and package verification.
+- [ ] Tag `v0.2.3` after release verification.
