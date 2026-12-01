@@ -300,9 +300,14 @@ The ID resets after a delivery failure or when the source is removed.
   non-regular files are rejected. If it is not writable or cannot be secured,
   the daemon warns once and uses stderr. If an append fails, the line also goes
   to stderr and the event stays queued as `drop_pending` for the next start.
+  If the log is renamed or recreated, the next record reopens the new file and
+  reapplies mode `0600`.
 - **No log replay.** Startup starts each source at the current end of file;
-  pre-start log content is not replayed. Pending notifications are different:
-  they are persisted in the queue JSON and delivered after restart.
+  pre-start log content is not replayed. A matching line read but not yet
+  enqueued when the process dies is therefore not recorded. Closing that window
+  would require resuming from a durable read offset and replaying log lines; the
+  project deliberately rejects that. Pending notifications are different: they
+  are persisted in the queue JSON and delivered after restart.
 - **Single instance.** An advisory lock at
   `$XDG_RUNTIME_DIR/log-notify.lock`; `XDG_RUNTIME_DIR` must be an absolute
   directory owned by the user with no group/other access. A second instance

@@ -288,6 +288,9 @@ Per-source, monotonic clock, no persistence.
   for all records. If an append fails, write the line to stderr and return
   `false`; the caller keeps the event as `drop_pending` for the next start.
   A failed diagnostic write never stops tailing.
+- On each record the daemon checks the file identity. If the log was renamed and
+  a new file created, it reopens the new file and reapplies mode `0600`. If the
+  new file is not there yet, the record goes to stderr and the caller retries.
 - A newly created log file's directory entry is fsynced at open.
 - Rotation is external, not the application's job. Use `logrotate` with
   copytruncate, or a tool-owned rotation policy. The daemon only appends.
@@ -317,6 +320,8 @@ Per-source, monotonic clock, no persistence.
 | Notification service absent | Drop, log `no_service`, keep tailing | Decided |
 | Transient D-Bus failure | Retry 1/2/4 s, then drop and log | Decided |
 | Dropped log unwritable | Warn once, fall back to stderr; keep the event as `drop_pending` | Decided |
+| Dropped log renamed or recreated | Reopen the new file on the next record and reapply mode `0600` | Decided |
+| Crash after a match, before the queue write | Event not recorded; startup starts at end of file by policy | Decided |
 | Second instance | Exit non-zero | Decided |
 | SIGTERM / SIGINT | Close watchers, stop worker, leave queue on disk, exit 0 | Decided |
 | Worker panic | Log, wake shutdown, exit non-zero, service manager restarts | Decided |

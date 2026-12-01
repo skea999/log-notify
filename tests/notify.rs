@@ -14,8 +14,8 @@ use std::time::Duration;
 use common::TestDir;
 use log_notify::config::Urgency;
 use log_notify::notify::{
-    Delivery, DeliveryState, DroppedLog, EventQueue, NotificationEvent, Notifier, NotifyError,
-    Sleep, Worker, deliver_event,
+    Delivery, DeliveryState, DropReason, DroppedEvent, DroppedLog, EventQueue, NotificationEvent,
+    Notifier, NotifyError, Sleep, Worker, deliver_event,
 };
 
 type Calls = Arc<Mutex<Vec<(usize, u32)>>>;
@@ -584,6 +584,62 @@ fn dropped_log_forces_owner_only_mode() {
     let _dropped = DroppedLog::open(&path).secure();
     let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
+}
+
+#[test]
+fn dropped_log_follows_rotation_and_secures_the_new_file() {
+    let dir = TestDir::new("notify");
+    let path = dir.file("dropped.log");
+    let dropped = DroppedLog::open(&path).secure();
+    assert!(dropped.log(&DroppedEvent {
+        event: event(0, "before"),
+        reason: DropReason::NotifyFailed,
+        detail: None,
+    }));
+
+    let old = dir.file("dropped.log.1");
+    fs::rename(&path, &old).expect("rotate");
+    fs::write(&path, b"").expect("create the new log");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("chmod 0644");
+
+    assert!(dropped.log(&DroppedEvent {
+        event: event(0, "after"),
+        reason: DropReason::NotifyFailed,
+        detail: None,
+    }));
+
+    let current = fs::read_to_string(&path).expect("read the new log");
+    assert!(current.contains("after"), "{current}");
+    assert!(!current.contains("before"), "{current}");
+    let rotated = fs::read_to_string(&old).expect("read the rotated log");
+    assert!(rotated.contains("before"), "{rotated}");
+    let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+}
+
+#[test]
+fn dropped_log_rotation_gap_returns_false_and_recovers() {
+    let dir = TestDir::new("notify");
+    let path = dir.file("dropped.log");
+    let dropped = DroppedLog::open(&path).secure();
+    let old = dir.file("dropped.log.1");
+    fs::rename(&path, &old).expect("rotate without creating the new file");
+
+    assert!(!dropped.log(&DroppedEvent {
+        event: event(0, "lost-gap"),
+        reason: DropReason::NotifyFailed,
+        detail: None,
+    }));
+
+    fs::write(&path, b"").expect("create the new log");
+    assert!(dropped.log(&DroppedEvent {
+        event: event(0, "after-recovery"),
+        reason: DropReason::NotifyFailed,
+        detail: None,
+    }));
+    let current = fs::read_to_string(&path).expect("read the new log");
+    assert!(current.contains("after-recovery"), "{current}");
+    assert!(!current.contains("lost-gap"), "{current}");
 }
 
 #[test]

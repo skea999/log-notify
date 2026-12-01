@@ -11,11 +11,12 @@ All notable changes to this project are documented in this file (Keep a Changelo
 - Queue push failures (unreadable or unwritable queue) record the new event as `storage_failed` instead of only printing to stderr.
 - Queue overflow no longer evicts an in-flight event. When only in-flight events remain, the new event is recorded as `queue_full`.
 - The worker acknowledges a terminally dropped event only after its record is durable. Otherwise it stops with an error and the event is retried on the next start.
+- The dropped-event log follows rename rotation: the next record reopens the new file and reapplies mode `0600`. If the new file is not present yet, the line goes to stderr and the event is retained.
 - A newly created dropped-event log fsyncs its directory entry.
 
 ### Tests
 
-- Added overflow-in-flight and corrupt-queue `storage_failed` coverage; 132 tests total.
+- Added overflow-in-flight, corrupt-queue `storage_failed`, and dropped-log rotation coverage; 134 tests total.
 
 ## [0.2.6] — 2026-12-01
 

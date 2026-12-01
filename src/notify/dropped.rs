@@ -1,9 +1,9 @@
 //! Dropped-event log.
 
-use std::fs::{File, OpenOptions, Permissions};
+use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, BufWriter, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use super::types::DroppedEvent;
@@ -13,7 +13,8 @@ use super::util::one_line;
 #[derive(Debug)]
 pub struct DroppedLog {
     writer: Mutex<DroppedWriter>,
-    identity: Option<(u64, u64)>,
+    identity: Mutex<Option<(u64, u64)>>,
+    path: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -28,17 +29,7 @@ impl DroppedLog {
     #[must_use]
     pub fn open(path: &Path) -> Self {
         let existed = path.exists();
-        match OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .custom_flags(
-                (rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::NOFOLLOW)
-                    .bits()
-                    .cast_signed(),
-            )
-            .open(path)
-        {
+        match open_file(path) {
             Ok(file) => {
                 let metadata = match file.metadata() {
                     Ok(metadata) => metadata,
@@ -62,7 +53,8 @@ impl DroppedLog {
                 }
                 Self {
                     writer: Mutex::new(DroppedWriter::File(BufWriter::new(file))),
-                    identity: Some((metadata.dev(), metadata.ino())),
+                    identity: Mutex::new(Some((metadata.dev(), metadata.ino()))),
+                    path: Some(path.to_path_buf()),
                 }
             }
             Err(error) => {
@@ -102,7 +94,10 @@ impl DroppedLog {
     /// Device and inode of the open dropped log, when it is a real file.
     #[must_use]
     pub fn identity(&self) -> Option<(u64, u64)> {
-        self.identity
+        *self
+            .identity
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Log dropped events to stderr.
@@ -110,7 +105,8 @@ impl DroppedLog {
     pub fn stderr() -> Self {
         Self {
             writer: Mutex::new(DroppedWriter::Stderr),
-            identity: None,
+            identity: Mutex::new(None),
+            path: None,
         }
     }
 
@@ -126,6 +122,17 @@ impl DroppedLog {
             .writer
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let DroppedWriter::File(_) = &*writer
+            && let Some(path) = self.path.as_deref()
+            && let Err(error) = self.refresh_if_rotated(path, &mut writer)
+        {
+            drop(writer);
+            write_stderr(&format!(
+                "log-notify: cannot reopen rotated dropped log: {error}; event kept for retry\n"
+            ));
+            write_stderr(&line);
+            return false;
+        }
         match &mut *writer {
             DroppedWriter::File(file) => {
                 let result = file
@@ -147,6 +154,56 @@ impl DroppedLog {
             DroppedWriter::Stderr => write_stderr(&line),
         }
     }
+
+    /// Follow a renamed or recreated dropped log. `logrotate` without
+    /// `copytruncate` leaves the old inode unlinked; new records must go to the
+    /// new file or they can be deleted with the old one.
+    fn refresh_if_rotated(&self, path: &Path, writer: &mut DroppedWriter) -> io::Result<()> {
+        let metadata = fs::metadata(path)?;
+        if !metadata.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "dropped log is not a regular file",
+            ));
+        }
+        let current = (metadata.dev(), metadata.ino());
+        if self.identity() == Some(current) {
+            return Ok(());
+        }
+        let existed = path.exists();
+        let file = open_file(path)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "dropped log is not a regular file",
+            ));
+        }
+        file.set_permissions(Permissions::from_mode(0o600))?;
+        if !existed {
+            sync_parent(path);
+        }
+        *writer = DroppedWriter::File(BufWriter::new(file));
+        *self
+            .identity
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((metadata.dev(), metadata.ino()));
+        Ok(())
+    }
+}
+
+fn open_file(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .custom_flags(
+            (rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::NOFOLLOW)
+                .bits()
+                .cast_signed(),
+        )
+        .open(path)
 }
 
 fn write_stderr(text: &str) -> bool {

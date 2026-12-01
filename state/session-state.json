@@ -1,11 +1,10 @@
 {
   "goal": "log-notify v0.1: Rust daemon that tails configured log files, matches per-source regexes, and emits freedesktop notifications through D-Bus with reliable bounded delivery.",
-  "status": "dropped-log-durability-2026-12-01",
+  "status": "dropped-log-rotation-fixed-2026-12-01",
   "active_goals": [
-    "Every queued event that is not delivered is durably recorded in the dropped-event log before it leaves the queue.",
-    "Crash leaves inflight; next start logs delivery_unconfirmed and does not retry, so a crash cannot duplicate.",
-    "Dropped-log write failure keeps the event as drop_pending and retries the record on the next start.",
-    "All 132 tests are blocking; no ignored tests."
+    "Every queued event that is not delivered is durably recorded before leaving the queue.",
+    "Dropped-event log follows rename rotation and reapplies mode 0600; a missing new file keeps the event queued.",
+    "Keep the no-replay contract: every start begins at end of file, including after a crash."
   ],
   "decisions": [
     "Rust stable, edition 2024, single binary, Linux only, synchronous main loop, inotify-driven with no polling.",
@@ -93,7 +92,9 @@
     "remap_and_save writes delivery_unconfirmed/source_removed records before saving the queue; failures keep the item as drop_pending with its reason.",
     "Queue push records overflow and storage failures; overflow never evicts an inflight event.",
     "Worker acks a terminal drop only after the record is durable; otherwise it stops and the next start retries the record.",
-    "Remaining loss window: a line read but not yet enqueued when the process dies; closing it needs durable tail offsets or a write-ahead record."
+    "Remaining loss window: a line read but not yet enqueued when the process dies; closing it needs durable tail offsets or a write-ahead record.",
+    "User chose to keep the no-replay rule: the read-to-enqueue crash window stays documented, no durable offset resume.",
+    "DroppedLog checks path identity before each record and reopens a rotated file; missing new file returns false after a stderr fallback."
   ],
   "risks": [
     "Watcher warnings are not yet printed by a CLI; T10 must consume them.",
@@ -103,6 +104,6 @@
     "Session-memory scripts fail on this host with Nix libc relocation errors; context-mode ctx_* tools and this state file are the working alternative."
   ],
   "next_actions": [
-    "Full verify passed; 132 tests; duplicate gate 0 clones. Release v0.2.7 only on request."
+    "Verify, duplicates, and CI for the rotation fix; release v0.2.7 only on request."
   ]
 }
