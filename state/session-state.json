@@ -1,10 +1,10 @@
 {
   "goal": "log-notify v0.1: Rust daemon that tails configured log files, matches per-source regexes, and emits freedesktop notifications through D-Bus with reliable bounded delivery.",
-  "status": "v0.2.3-released-2026-12-01",
+  "status": "v0.2.4-released-2026-12-01",
   "active_goals": [
-    "v0.2.2 released 2026-12-01.",
-    "v0.2.3 released 2026-12-01 with restored CI gates and 126 regression tests.",
-    "CI image: Alpine 3.24 stable digest-pinned, non-root; only cargo-geiger/cargo-machete/gitleaks from edge/testing, exact versions."
+    "v0.2.4 released 2026-12-01 with capability negotiation, retired-inode queue, shared delivery state, and in-flight timeout logging.",
+    "CI image: Alpine 3.24 stable digest-pinned, non-root; only cargo-geiger/cargo-machete/gitleaks from edge/testing, exact versions.",
+    "All 128 tests are blocking; no ignored tests."
   ],
   "decisions": [
     "Rust stable, edition 2024, single binary, Linux only, synchronous main loop, inotify-driven with no polling.",
@@ -76,7 +76,11 @@
     "cargo-geiger is not available in stable Alpine; the compile-time forbid(unsafe_code) lint remains the unsafe-code gate.",
     "v0.2.3 tag CI 46637659467 green; release assets published; nix/binary.nix pinned by ad48d86.",
     "CI uses stable Alpine 3.24 for everything except the three tools absent from stable, fetched from edge/testing by exact version.",
-    "cargo-geiger parser failures on a dependency are reported but the blocking unsafe-code gate is the compile-time forbid lint."
+    "cargo-geiger parser failures on a dependency are reported but the blocking unsafe-code gate is the compile-time forbid lint.",
+    "v0.2.4 tag CI 46645630180 green; release assets published; nix/binary.nix pinned by 14661ae.",
+    "Notification body is escaped only when body-markup is advertised; explicitly plain daemons get literal sanitized text; unknown capabilities escape.",
+    "Up to four retired inodes per source are queued for drain; older rotations are dropped with a warning.",
+    "Reloaded workers share one delivery gate and replacement-ID map, preventing duplicate notifications from split worker state."
   ],
   "risks": [
     "Watcher warnings are not yet printed by a CLI; T10 must consume them.",
@@ -86,6 +90,6 @@
     "Session-memory scripts fail on this host with Nix libc relocation errors; context-mode ctx_* tools and this state file are the working alternative."
   ],
   "next_actions": [
-    "No release action pending; optional future: capability-aware notification escaping and double-rotation coverage."
+    "No release action pending."
   ]
 }

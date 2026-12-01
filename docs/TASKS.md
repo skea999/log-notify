@@ -53,7 +53,8 @@ None.
 - `v0.2.3` restored the full CI tool gate and added the remaining regression
   tests (126 total); tag CI `46637659467` green; flake pinned by `ad48d86`.
 - `v0.2.4` added capability negotiation, a retired-inode queue, shared
-  replacement IDs across workers, and in-flight timeout logging.
+  replacement IDs across workers, and in-flight timeout logging; tag CI
+  `46645630180` green; flake pinned by `14661ae`.
 - `v0.2.2` released 2026-12-01; tag CI `46626862977` green; flake pinned by
   `98d7c9e`.
 
