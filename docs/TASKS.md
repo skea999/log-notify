@@ -58,7 +58,8 @@ None.
 - `v0.2.5` stores the bounded queue in one atomic JSON file; tag CI
   `46669127214` green; flake pinned by `7555aa7`.
 - `v0.2.6` adds durable `pending`/`inflight` state; crash-uncertain events are
-  logged as `delivery_unconfirmed` and not retried.
+  logged as `delivery_unconfirmed` and not retried; tag CI `46678103716` green;
+  flake pinned by `347f14d`.
 - `v0.2.2` released 2026-12-01; tag CI `46626862977` green; flake pinned by
   `98d7c9e`.
 

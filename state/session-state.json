@@ -1,10 +1,10 @@
 {
   "goal": "log-notify v0.1: Rust daemon that tails configured log files, matches per-source regexes, and emits freedesktop notifications through D-Bus with reliable bounded delivery.",
-  "status": "v0.2.5-released-2026-12-01",
+  "status": "v0.2.6-released-2026-12-01",
   "active_goals": [
-    "v0.2.5 released 2026-12-01 with a single atomic JSON queue file, at-least-once delivery, source-path remapping, and persistence across restart/power loss.",
+    "v0.2.6 released 2026-12-01: JSON queue with pending/inflight state, crash-uncertain events logged as delivery_unconfirmed and not retried.",
     "CI image: Alpine 3.24 stable digest-pinned, non-root; cargo-geiger/cargo-machete/gitleaks from edge/testing only, exact versions.",
-    "All 129 tests are blocking; no ignored tests."
+    "All 130 tests are blocking; no ignored tests."
   ],
   "decisions": [
     "Rust stable, edition 2024, single binary, Linux only, synchronous main loop, inotify-driven with no polling.",
@@ -83,7 +83,11 @@
     "Reloaded workers share one delivery gate and replacement-ID map, preventing duplicate notifications from split worker state.",
     "v0.2.5 tag CI 46669127214 green; release assets published; nix/binary.nix pinned by 7555aa7.",
     "Queue storage is one JSON file at $XDG_STATE_HOME/log-notify/queue.json with fallback $HOME/.local/state/log-notify/queue.json.",
-    "Queue delivery is at-least-once: peek, deliver, ack; a crash between delivery and ack can duplicate one event."
+    "Queue delivery is at-least-once: peek, deliver, ack; a crash between delivery and ack can duplicate one event.",
+    "v0.2.6 tag CI 46678103716 green; release assets published; nix/binary.nix pinned by 347f14d.",
+    "Queue delivery is pending -> inflight -> ack; a crash leaves an inflight item that is logged delivery_unconfirmed and not retried, preventing crash duplicates.",
+    "A retry after a lost D-Bus reply can still duplicate; exactly-once across crash and network is impossible without receiver transactions.",
+    "Retired-inode writes after first EOF remain outside the contract; no bounded scheme can guarantee them."
   ],
   "risks": [
     "Watcher warnings are not yet printed by a CLI; T10 must consume them.",

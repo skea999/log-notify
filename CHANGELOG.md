@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file (Keep a Changelo
 
 ## [0.2.6] — 2026-12-01
 
+### Release
+
+- Tag `v0.2.6` published: static musl tarball + sha256 and Nix flake source + sha256.
+- Tag CI `46678103716` green: verify, release, and Nix jobs.
+- `nix/binary.nix` pinned on main by commit `347f14d`.
+
 ### Changed
 
 - Queue items now carry `pending` or `inflight` state. Before delivery the worker durably marks the item `inflight`; after delivery it acknowledges and removes it.
