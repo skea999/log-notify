@@ -1,6 +1,6 @@
 # PROJECT — log-notify
 
-**Status**: v0.2.5 released (2026-12-01)
+**Status**: v0.2.6 released (2026-12-01)
 **Stack**: Rust stable, Linux only; inotify + D-Bus
 
 ## Vision
@@ -72,7 +72,7 @@ point, not a hard dependency.
 | Queue overflow under a burst or slow daemon | Medium | Oldest notifications dropped | Bounded per-source JSON queue, default 10, max 100; every drop logged with reason. |
 | Retry after an uncertain reply | Low | Duplicate notification | Accepted: duplicate is better than silent loss. Document it. |
 | Dropped-event log unwritable | Medium | Lost diagnostic record | One stderr warning, fall back to stderr; service unit should grant access. |
-| Process restart | Low | Pending notifications lost | Persisted queue JSON; at-least-once delivery; a crash between delivery and ack can duplicate one event. |
+| Process restart | Low | Pending notifications lost | Persisted queue JSON with `pending`/`inflight` state; a crash-uncertain event is logged `delivery_unconfirmed`, not duplicated. |
 | Queue file corrupt or unwritable | Low | Startup failure or lost queue | Atomic temp+fsync+rename writes; corrupt queue is a loud startup error. |
 | Log rotation edge cases | Medium | Lost or duplicated lines | Shrink reset, inode reopen, fixture tests. |
 | Regex matches sensitive log content and displays it | Low | Data exposure on screen or in dropped log | Document that bodies contain log lines; users can change templates; protect the dropped log. |

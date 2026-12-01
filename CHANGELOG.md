@@ -2,6 +2,19 @@
 
 All notable changes to this project are documented in this file (Keep a Changelog format, newest first). Policy: `.opencode/rules/workflow.md`.
 
+## [0.2.6] — 2026-12-01
+
+### Changed
+
+- Queue items now carry `pending` or `inflight` state. Before delivery the worker durably marks the item `inflight`; after delivery it acknowledges and removes it.
+- A crash can leave an `inflight` item, but it is never retried. The next start logs it as `delivery_unconfirmed` and removes it. A crash therefore cannot duplicate a notification; the uncertain event can be lost, but never silently.
+- Queue JSON remains backward compatible: items without a state default to `pending`.
+- A retry after a lost D-Bus reply can still duplicate one notification; exactly-once across a crash and a network reply is not achievable without receiver-side transaction support.
+
+### Tests
+
+- Added `delivery_unconfirmed` restart coverage; 130 tests total.
+
 ## [0.2.5] — 2026-12-01
 
 ### Release

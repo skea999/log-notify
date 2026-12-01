@@ -33,6 +33,9 @@ pub enum DropReason {
     Shutdown,
     /// The source disappeared while the event was queued.
     SourceRemoved,
+    /// The process crashed while the event was in flight; delivery cannot be
+    /// confirmed and the event is not retried to avoid a duplicate.
+    DeliveryUnconfirmed,
 }
 
 impl DropReason {
@@ -45,6 +48,7 @@ impl DropReason {
             Self::NotifyFailed => "notify_failed",
             Self::Shutdown => "shutdown",
             Self::SourceRemoved => "source_removed",
+            Self::DeliveryUnconfirmed => "delivery_unconfirmed",
         }
     }
 }

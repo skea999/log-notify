@@ -1,6 +1,6 @@
 # Tasks — log-notify
 
-**Milestone**: v0.2.5 released 2026-12-01
+**Milestone**: v0.2.6 released 2026-12-01
 **Updated**: 2026-11-30
 
 Canonical task list: [`tasks/todo.md`](../tasks/todo.md).
@@ -55,8 +55,10 @@ None.
 - `v0.2.4` added capability negotiation, a retired-inode queue, shared
   replacement IDs across workers, and in-flight timeout logging; tag CI
   `46645630180` green; flake pinned by `14661ae`.
-- `v0.2.5` stores the bounded queue in one atomic JSON file with at-least-once
-  persistence; tag CI `46669127214` green; flake pinned by `7555aa7`.
+- `v0.2.5` stores the bounded queue in one atomic JSON file; tag CI
+  `46669127214` green; flake pinned by `7555aa7`.
+- `v0.2.6` adds durable `pending`/`inflight` state; crash-uncertain events are
+  logged as `delivery_unconfirmed` and not retried.
 - `v0.2.2` released 2026-12-01; tag CI `46626862977` green; flake pinned by
   `98d7c9e`.
 

@@ -76,9 +76,10 @@ log-notify [--config PATH] [--dry-run] [--once] [--verbose] [--version]
   `100` max); overflow and terminal delivery failures go to the dropped-event log.
 - The queue is a single atomic JSON file under
   `$XDG_STATE_HOME/log-notify/queue.json` (fallback
-  `~/.local/state/log-notify/queue.json`), not an in-memory event list. Delivery
-  is at-least-once; a crash after delivery but before acknowledgement may
-  duplicate one notification.
+  `~/.local/state/log-notify/queue.json`), not an in-memory event list. Events
+  are `pending` or `inflight`; a crash leaves at most an `inflight` event,
+  logged as `delivery_unconfirmed` and not retried. A crash does not duplicate a
+  notification.
 - Queue files are mode `0600`, written via temp file + fsync + rename + directory
   fsync. A corrupt queue is a loud startup error, never silently discarded.
 - Rotation drains the old inode in bounded batches; the new file opens

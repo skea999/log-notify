@@ -93,7 +93,7 @@ impl Worker {
         let worker_in_flight = Arc::clone(&in_flight);
         let worker_dropped = Arc::clone(&dropped);
         let handle = thread::spawn(move || {
-            let result = catch_unwind(AssertUnwindSafe(|| {
+            let result = match catch_unwind(AssertUnwindSafe(|| {
                 run_worker(
                     worker_queue.as_ref(),
                     notifier,
@@ -102,15 +102,17 @@ impl Worker {
                     stopped.as_ref(),
                     delivery.as_ref(),
                     worker_in_flight.as_ref(),
-                );
-            }));
-            if result.is_err() {
-                panic_flag.store(true, Ordering::Release);
-                eprintln!("log-notify: notifier worker panicked");
-                panic_queue.stop();
-                if let Some(wake) = panic_wake {
-                    wake.trigger();
-                }
+                )
+            })) {
+                Ok(Ok(())) => return,
+                Ok(Err(error)) => format!("worker failed: {error}"),
+                Err(_) => "notifier worker panicked".to_owned(),
+            };
+            panic_flag.store(true, Ordering::Release);
+            eprintln!("log-notify: {result}");
+            panic_queue.stop();
+            if let Some(wake) = panic_wake {
+                wake.trigger();
             }
         });
         Self {
@@ -191,8 +193,11 @@ fn run_worker(
     stopped: &AtomicBool,
     delivery: &DeliveryState,
     in_flight: &Mutex<Option<NotificationEvent>>,
-) {
+) -> Result<(), String> {
     while let Some((id, event)) = queue.peek() {
+        if !queue.claim(id) {
+            return Err("cannot claim queued event".to_owned());
+        }
         *in_flight
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(event.clone());
@@ -262,6 +267,7 @@ fn run_worker(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
+    Ok(())
 }
 
 /// Deliver one event with the retry policy. Public for `--once`.

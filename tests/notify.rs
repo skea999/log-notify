@@ -300,6 +300,24 @@ fn queue_remaps_persisted_events_by_source_path() {
 }
 
 #[test]
+fn queue_drops_inflight_events_as_unconfirmed_on_restart() {
+    let dir = TestDir::new("notify");
+    let (dropped, path) = dropped_log(&dir);
+    let queue = open_queue(&dir, vec![1], dropped);
+    queue.push(event(0, "uncertain"));
+    let (id, _) = queue.peek().expect("event");
+    assert!(queue.claim(id));
+    drop(queue);
+
+    let (dropped, _) = dropped_log(&dir);
+    let reopened = open_queue(&dir, vec![1], dropped);
+    assert!(reopened.is_empty());
+    let log = read_log(&path);
+    assert!(log.contains("delivery_unconfirmed"), "{log}");
+    assert!(log.contains("uncertain"), "{log}");
+}
+
+#[test]
 fn queue_stop_keeps_pending_on_disk() {
     let dir = TestDir::new("notify");
     let (queue, path) = queue_fixture(&dir, 2);

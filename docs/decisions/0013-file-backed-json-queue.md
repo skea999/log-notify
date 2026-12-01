@@ -22,8 +22,12 @@ an in-memory list.
 - Writes are atomic: temporary file, `fsync`, rename over the queue, then
   `fsync` on the parent directory. The queue temporary and final files are mode
   `0600`; symlinks and non-regular paths are rejected.
-- Delivery is at-least-once. The worker peeks, delivers, then acknowledges. A
-  crash after delivery but before acknowledgement can duplicate one event.
+- Delivery is crash-precise: worker claims an event (`inflight`) before sending
+  and acknowledges after. An `inflight` event left by a crash is logged as
+  `delivery_unconfirmed` on restart and is not retried. A crash therefore does
+  not duplicate a notification; the uncertain event can be lost, but not
+  silently. A retry after a lost D-Bus reply can still duplicate one event;
+  exactly-once is not achievable without receiver-side support.
 - Events are remapped to current source order by `source_path`, not by persisted
   numeric index. Events whose source no longer exists are dropped with reason
   `source_removed`.
@@ -47,14 +51,18 @@ an in-memory list.
 - **Write-through RAM cache plus JSON** — Rejected. The JSON file must be the
   single source; a cache reintroduces split state and extra memory.
 - **Durable spool with exactly-once delivery** — Rejected. Exactly-once across a
-  crash and D-Bus is not achievable without transactional receiver support;
-  at-least-once with a logged duplicate is honest.
+  crash and D-Bus is not achievable without transactional receiver support.
+  The selected policy is `pending`/`inflight`: a crash leaves an `inflight`
+  event that is logged as `delivery_unconfirmed` and not retried.
 
 ## Consequences
 
 - Pending notifications survive restart, crash, and power loss up to the last
   successful fsync.
-- A crash can duplicate one notification; this is accepted over silent loss.
+- A crash cannot duplicate a notification. An event left `inflight` may be lost,
+  but it is logged as `delivery_unconfirmed`, never silently discarded.
+- A retry after a lost D-Bus reply can still duplicate one notification;
+  exactly-once across a crash and a network reply is not achievable.
 - The queue file is bounded by the same per-source capacities and line cap, plus
   JSON overhead. Disk use is predictable.
 - fsync latency is visible on the enqueue path. This is a deliberate trade-off.

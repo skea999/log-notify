@@ -9,8 +9,8 @@ desktop notifications.
 security control: it reads logs, reports matches, and keeps running when the
 desktop notification service is absent.
 
-**Status:** v0.2.5 released on 2026-12-01. Release assets:
-[`v0.2.5`](https://github.com/skea999/log-notify/releases/tag/v0.2.5).
+**Status:** v0.2.6 released on 2026-12-01. Release assets:
+[`v0.2.6`](https://github.com/skea999/log-notify/releases/tag/v0.2.6).
 
 ## Overview
 
@@ -280,10 +280,12 @@ The ID resets after a delivery failure or when the source is removed.
 - **Queue durability.** The JSON file is the source of truth. Every push and
   acknowledgement writes a temporary file, fsyncs it, renames it over the queue,
   and fsyncs the directory. A power loss leaves the old or the new queue, never a
-  partial JSON document. Delivery is at-least-once: a crash after delivery but
-  before acknowledgement can duplicate one notification. Queued events survive
+  partial JSON document. Events are `pending` or `inflight`: an event left
+  `inflight` by a crash is logged as `delivery_unconfirmed` on restart and is
+  not retried, so a crash does not duplicate it. Queued `pending` events survive
   restart and reload. Events whose source path is gone are dropped with reason
-  `source_removed`.
+  `source_removed`. A retry after a lost D-Bus reply can still duplicate one
+  notification; exactly-once across a network reply is not possible.
 - **Notification failures.** The worker retries transient D-Bus errors up to 3
   times with 1 s, 2 s, and 4 s backoff. Each call has a 5 s timeout. A missing
   service or exhausted retries drops the event and logs it. Tailing never waits

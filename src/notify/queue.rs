@@ -87,7 +87,16 @@ impl Default for QueueFile {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct QueueItem {
     id: u64,
+    #[serde(default)]
+    state: ItemState,
     event: NotificationEvent,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+enum ItemState {
+    #[default]
+    Pending,
+    Inflight,
 }
 
 #[derive(Debug)]
@@ -212,7 +221,11 @@ impl EventQueue {
         }
         let id = file.next_id;
         file.next_id = file.next_id.saturating_add(1);
-        file.events.push_back(QueueItem { id, event });
+        file.events.push_back(QueueItem {
+            id,
+            state: ItemState::Pending,
+            event,
+        });
         if let Err(error) = self.save(&file) {
             drop(state);
             eprintln!("log-notify: cannot persist queue: {error}");
@@ -243,7 +256,11 @@ impl EventQueue {
                     return None;
                 }
             };
-            if let Some(item) = file.events.front() {
+            if let Some(item) = file
+                .events
+                .iter()
+                .find(|item| item.state == ItemState::Pending)
+            {
                 return Some((item.id, item.event.clone()));
             }
             if state.shutdown {
@@ -256,18 +273,32 @@ impl EventQueue {
         }
     }
 
+    /// Mark an event as in flight before delivering it. If the process dies
+    /// before acknowledgement, the next start logs it as
+    /// `delivery_unconfirmed` and does not retry it.
+    pub fn claim(&self, id: u64) -> bool {
+        let Some((_state, mut file)) = self.load_for_update("claim") else {
+            return false;
+        };
+        let Some(item) = file
+            .events
+            .iter_mut()
+            .find(|item| item.id == id && item.state == ItemState::Pending)
+        else {
+            return false;
+        };
+        item.state = ItemState::Inflight;
+        if let Err(error) = self.save(&file) {
+            eprintln!("log-notify: cannot persist queue claim: {error}");
+            return false;
+        }
+        true
+    }
+
     /// Remove a delivered or terminally dropped event.
     pub fn ack(&self, id: u64) {
-        let _state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut file = match self.load_or_default() {
-            Ok(file) => file,
-            Err(error) => {
-                eprintln!("log-notify: cannot read queue for ack: {error}");
-                return;
-            }
+        let Some((_state, mut file)) = self.load_for_update("ack") else {
+            return;
         };
         let before = file.events.len();
         file.events.retain(|item| item.id != id);
@@ -277,6 +308,24 @@ impl EventQueue {
         if let Err(error) = self.save(&file) {
             eprintln!("log-notify: cannot persist queue ack: {error}");
         }
+    }
+
+    fn load_for_update(
+        &self,
+        operation: &str,
+    ) -> Option<(std::sync::MutexGuard<'_, QueueState>, QueueFile)> {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let file = match self.load_or_default() {
+            Ok(file) => file,
+            Err(error) => {
+                eprintln!("log-notify: cannot read queue for {operation}: {error}");
+                return None;
+            }
+        };
+        Some((state, file))
     }
 
     /// Wake the worker and stop accepting events. Queued events remain on disk.
@@ -330,6 +379,10 @@ impl EventQueue {
         let mut file = self.load_or_default()?;
         let mut dropped = Vec::new();
         file.events.retain_mut(|item| {
+            if item.state == ItemState::Inflight {
+                dropped.push((item.event.clone(), DropReason::DeliveryUnconfirmed));
+                return false;
+            }
             if let Some(index) = self
                 .active_paths
                 .iter()
@@ -338,7 +391,7 @@ impl EventQueue {
                 item.event.source = index;
                 true
             } else {
-                dropped.push(item.event.clone());
+                dropped.push((item.event.clone(), DropReason::SourceRemoved));
                 false
             }
         });
@@ -351,10 +404,10 @@ impl EventQueue {
                 .map_or(1, |id| id + 1);
         }
         self.save(&file)?;
-        for event in dropped {
+        for (event, reason) in dropped {
             self.dropped.log(&DroppedEvent {
                 event,
-                reason: DropReason::SourceRemoved,
+                reason,
                 detail: None,
             });
         }

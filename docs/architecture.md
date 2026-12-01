@@ -213,8 +213,13 @@ Per-source, monotonic clock, no persistence.
   dropped-event log with reason `queue_full`, push the new event.
 - Durability: write a temporary file, fsync, rename over the queue, fsync the
   directory. Mode `0600`; symlinks and non-regular queue paths are rejected.
-- Delivery is at-least-once: the worker peeks, delivers, then acknowledges. A
-  crash after delivery but before acknowledgement can duplicate one event.
+- Delivery uses `pending` and `inflight` states. The worker claims an event
+  before sending and acknowledges after. An `inflight` event left by a crash is
+  logged as `delivery_unconfirmed` on restart and is not retried, so a crash
+  cannot duplicate it. The uncertain event may be lost, but never silently.
+- A retry after a lost D-Bus reply can still duplicate one notification;
+  exactly-once delivery across a crash and a network reply is not achievable
+  without receiver-side transaction support.
 - Persisted events are remapped to current source order by `source_path`.
   Events whose source is gone are dropped with reason `source_removed`.
 - Enqueue includes the durable write, so it blocks the main loop for the file
@@ -260,8 +265,10 @@ Per-source, monotonic clock, no persistence.
 - Timeout or exhausted retries: drop the event and log it with reason
   `notify_failed`.
 - A retry can produce a duplicate if the first call succeeded but the reply was
-  lost. A crash after delivery but before acknowledgement can also duplicate one
-  event. Both are accepted: duplicate is better than silent loss.
+  lost. A crash leaves an `inflight` item; it is logged as
+  `delivery_unconfirmed` and not retried, so a crash does not duplicate. The
+  retry duplicate is accepted: a retry is a deliberate second attempt after an
+  uncertain reply.
 - `--dry-run`: no worker, no queue; print the event to stdout immediately.
 
 ### Dropped-event log
@@ -406,7 +413,9 @@ stderr, which the service manager captures.
 - v0.2.3 (done): restored full CI gate and regression coverage.
 - v0.2.4 (done): capability negotiation, retired-inode queue, shared delivery
   state, and in-flight timeout logging.
-- v0.2.5 (done): one atomic JSON queue file with at-least-once delivery.
+- v0.2.5 (done): one atomic JSON queue file.
+- v0.2.6 (done): durable `pending`/`inflight` queue state; crash-uncertain
+  events are logged as `delivery_unconfirmed` and not retried.
 - Downstream: FeralOS aports package and user dinit unit.
 - Not planned: database, log-history replay, or log rotation. Rotation belongs
   to `logrotate` or the service manager.
