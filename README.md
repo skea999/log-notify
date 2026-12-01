@@ -109,7 +109,7 @@ nix build
 nix profile install .
 ```
 
-`nix/binary.nix` is pinned to the published `v0.2.4` tarball. CI updates the
+`nix/binary.nix` is pinned to the published `v0.2.5` tarball. CI updates the
 pin on every `v*` tag and attaches the flake source to the release.
 
 ## Services

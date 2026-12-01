@@ -1,10 +1,10 @@
 {
   "goal": "log-notify v0.1: Rust daemon that tails configured log files, matches per-source regexes, and emits freedesktop notifications through D-Bus with reliable bounded delivery.",
-  "status": "v0.2.4-released-2026-12-01",
+  "status": "v0.2.5-released-2026-12-01",
   "active_goals": [
-    "v0.2.4 released 2026-12-01 with capability negotiation, retired-inode queue, shared delivery state, and in-flight timeout logging.",
-    "CI image: Alpine 3.24 stable digest-pinned, non-root; only cargo-geiger/cargo-machete/gitleaks from edge/testing, exact versions.",
-    "All 128 tests are blocking; no ignored tests."
+    "v0.2.5 released 2026-12-01 with a single atomic JSON queue file, at-least-once delivery, source-path remapping, and persistence across restart/power loss.",
+    "CI image: Alpine 3.24 stable digest-pinned, non-root; cargo-geiger/cargo-machete/gitleaks from edge/testing only, exact versions.",
+    "All 129 tests are blocking; no ignored tests."
   ],
   "decisions": [
     "Rust stable, edition 2024, single binary, Linux only, synchronous main loop, inotify-driven with no polling.",
@@ -80,7 +80,10 @@
     "v0.2.4 tag CI 46645630180 green; release assets published; nix/binary.nix pinned by 14661ae.",
     "Notification body is escaped only when body-markup is advertised; explicitly plain daemons get literal sanitized text; unknown capabilities escape.",
     "Up to four retired inodes per source are queued for drain; older rotations are dropped with a warning.",
-    "Reloaded workers share one delivery gate and replacement-ID map, preventing duplicate notifications from split worker state."
+    "Reloaded workers share one delivery gate and replacement-ID map, preventing duplicate notifications from split worker state.",
+    "v0.2.5 tag CI 46669127214 green; release assets published; nix/binary.nix pinned by 7555aa7.",
+    "Queue storage is one JSON file at $XDG_STATE_HOME/log-notify/queue.json with fallback $HOME/.local/state/log-notify/queue.json.",
+    "Queue delivery is at-least-once: peek, deliver, ack; a crash between delivery and ack can duplicate one event."
   ],
   "risks": [
     "Watcher warnings are not yet printed by a CLI; T10 must consume them.",

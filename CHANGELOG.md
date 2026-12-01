@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file (Keep a Changelo
 
 ## [0.2.5] — 2026-12-01
 
+### Release
+
+- Tag `v0.2.5` published: static musl tarball + sha256 and Nix flake source + sha256.
+- Tag CI `46669127214` green: verify, release, and Nix jobs.
+- `nix/binary.nix` pinned on main by commit `7555aa7`.
+
 ### Added
 
 - One atomic JSON queue file at `$XDG_STATE_HOME/log-notify/queue.json` (fallback `~/.local/state/log-notify/queue.json`). The file is the only queue source; event bodies are not kept in an RAM list.
