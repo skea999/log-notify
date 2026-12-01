@@ -187,8 +187,17 @@ impl Runtime {
                     0,
                     &stopped,
                 );
-                if delivered.is_none() {
-                    return Err("notification was not delivered".into());
+                match delivered {
+                    notify::Delivery::Delivered(_) => {}
+                    notify::Delivery::Dropped => {
+                        return Err("notification was not delivered".into());
+                    }
+                    notify::Delivery::DroppedUnlogged => {
+                        return Err(
+                            "notification was not delivered and its dropped record was not persisted"
+                                .into(),
+                        );
+                    }
                 }
             } else if let Some(server) = self.server.as_ref() {
                 server.queue.push(event);

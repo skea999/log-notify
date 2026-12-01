@@ -23,6 +23,18 @@ pub struct DeliveryState {
     gate: Mutex<()>,
 }
 
+/// Outcome of one delivery attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    /// The notifier accepted the event and returned this notification ID.
+    Delivered(u32),
+    /// The event was terminally dropped and its record is durable.
+    Dropped,
+    /// The event was terminally dropped, but its record could not be
+    /// persisted. The queue item must stay for a later attempt.
+    DroppedUnlogged,
+}
+
 /// Retry delays after a transient D-Bus failure.
 pub const RETRY_DELAYS: [Duration; 3] = [
     Duration::from_secs(1),
@@ -230,7 +242,7 @@ fn run_worker(
             )
         }));
         match delivered {
-            Ok(Some(notification_id)) => {
+            Ok(Delivery::Delivered(notification_id)) => {
                 let mut replaces = delivery
                     .replaces
                     .lock()
@@ -243,13 +255,19 @@ fn run_worker(
                 drop(replaces);
                 queue.ack(id);
             }
-            Ok(None) => {
+            Ok(Delivery::Dropped) => {
                 delivery
                     .replaces
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .remove(&source);
                 queue.ack(id);
+            }
+            Ok(Delivery::DroppedUnlogged) => {
+                *in_flight
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                return Err("cannot persist dropped-event record; keeping it queued".to_owned());
             }
             Err(payload) => {
                 *in_flight
@@ -272,8 +290,10 @@ fn run_worker(
 
 /// Deliver one event with the retry policy. Public for `--once`.
 ///
-/// Returns the notification ID on success. A transient failure resets the
-/// replacement ID to zero before retrying. `stopped` cancels retries promptly.
+/// A transient failure resets the replacement ID to zero before retrying.
+/// `stopped` cancels retries promptly. A terminal failure is durably recorded
+/// before this returns; if that record cannot be written, the result is
+/// [`Delivery::DroppedUnlogged`] so the caller keeps the queue item.
 pub fn deliver_event(
     notifier: &mut dyn Notifier,
     dropped: &DroppedLog,
@@ -281,41 +301,43 @@ pub fn deliver_event(
     event: NotificationEvent,
     replaces_id: u32,
     stopped: &AtomicBool,
-) -> Option<u32> {
+) -> Delivery {
     let mut retry = 0;
     let mut current_id = replaces_id;
     loop {
         if stopped.load(Ordering::Acquire) {
-            dropped.log(&DroppedEvent {
-                event,
-                reason: DropReason::Shutdown,
-                detail: None,
-            });
-            return None;
+            return record_drop(dropped, event, DropReason::Shutdown, None);
         }
         match notifier.notify(&event, current_id) {
-            Ok(id) => return Some(id),
+            Ok(id) => return Delivery::Delivered(id),
             Err(NotifyError::NoService(detail)) => {
-                dropped.log(&DroppedEvent {
-                    event,
-                    reason: DropReason::NoService,
-                    detail: Some(detail),
-                });
-                return None;
+                return record_drop(dropped, event, DropReason::NoService, Some(detail));
             }
             Err(NotifyError::Transient(detail)) => {
                 let Some(delay) = RETRY_DELAYS.get(retry) else {
-                    dropped.log(&DroppedEvent {
-                        event,
-                        reason: DropReason::NotifyFailed,
-                        detail: Some(detail),
-                    });
-                    return None;
+                    return record_drop(dropped, event, DropReason::NotifyFailed, Some(detail));
                 };
                 current_id = 0;
                 sleeper.sleep_cancellable(*delay, stopped);
                 retry += 1;
             }
         }
+    }
+}
+
+fn record_drop(
+    dropped: &DroppedLog,
+    event: NotificationEvent,
+    reason: DropReason,
+    detail: Option<String>,
+) -> Delivery {
+    if dropped.log(&DroppedEvent {
+        event,
+        reason,
+        detail,
+    }) {
+        Delivery::Dropped
+    } else {
+        Delivery::DroppedUnlogged
     }
 }

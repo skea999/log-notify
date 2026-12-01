@@ -21,7 +21,8 @@ pub struct NotificationEvent {
 }
 
 /// Why an event was dropped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DropReason {
     /// The per-source queue was full.
     QueueFull,
@@ -36,6 +37,9 @@ pub enum DropReason {
     /// The process crashed while the event was in flight; delivery cannot be
     /// confirmed and the event is not retried to avoid a duplicate.
     DeliveryUnconfirmed,
+    /// The queue or the dropped-event log could not be written. The event was
+    /// not processed and is recorded when the storage recovers.
+    StorageFailed,
 }
 
 impl DropReason {
@@ -49,6 +53,7 @@ impl DropReason {
             Self::Shutdown => "shutdown",
             Self::SourceRemoved => "source_removed",
             Self::DeliveryUnconfirmed => "delivery_unconfirmed",
+            Self::StorageFailed => "storage_failed",
         }
     }
 }

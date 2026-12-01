@@ -18,4 +18,6 @@ pub use types::{DropReason, DroppedEvent, NotificationEvent, Notifier, NotifyErr
 pub(crate) fn one_line(text: &str) -> String {
     util::one_line(text)
 }
-pub use worker::{DeliveryState, RETRY_DELAYS, Sleep, SystemSleep, Worker, deliver_event};
+pub use worker::{
+    Delivery, DeliveryState, RETRY_DELAYS, Sleep, SystemSleep, Worker, deliver_event,
+};

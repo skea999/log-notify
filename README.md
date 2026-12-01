@@ -276,25 +276,30 @@ The ID resets after a delivery failure or when the source is removed.
   Each source holds `10` events by default, maximum `100`. The queue is a single
   JSON file, not an in-memory list: `$XDG_STATE_HOME/log-notify/queue.json`,
   falling back to `~/.local/state/log-notify/queue.json`. When full, the oldest
-  event for that source is dropped and written to the dropped-event log.
+  pending event for that source is recorded in the dropped-event log before it
+  is removed.
 - **Queue durability.** The JSON file is the source of truth. Every push and
   acknowledgement writes a temporary file, fsyncs it, renames it over the queue,
   and fsyncs the directory. A power loss leaves the old or the new queue, never a
-  partial JSON document. Events are `pending` or `inflight`: an event left
-  `inflight` by a crash is logged as `delivery_unconfirmed` on restart and is
-  not retried, so a crash does not duplicate it. Queued `pending` events survive
-  restart and reload. Events whose source path is gone are dropped with reason
-  `source_removed`. A retry after a lost D-Bus reply can still duplicate one
+  partial JSON document. Events are `pending`, `inflight`, or `drop_pending`: an
+  event left `inflight` by a crash is logged as `delivery_unconfirmed` on restart
+  and is not retried, so a crash does not duplicate it. Queued `pending` events
+  survive restart and reload. Events whose source path is gone are dropped with
+  reason `source_removed`. A drop record is written and fsynced before the event
+  leaves the queue; if that write fails, the event stays queued as
+  `drop_pending`. A retry after a lost D-Bus reply can still duplicate one
   notification; exactly-once across a network reply is not possible.
 - **Notification failures.** The worker retries transient D-Bus errors up to 3
   times with 1 s, 2 s, and 4 s backoff. Each call has a 5 s timeout. A missing
   service or exhausted retries drops the event and logs it. Tailing never waits
   for D-Bus.
 - **Dropped events.** Written to `general.dropped_log`, default
-  `/var/log/log-notify.log`, one line each. The daemon does not rotate it;
-  configure external `logrotate` for retention. The file is mode `0600`;
-  symlinks and non-regular files are rejected. If it is not writable or cannot
-  be secured, the daemon warns once and uses stderr.
+  `/var/log/log-notify.log`, one line each. Each record is flushed and fsynced
+  before the event leaves the queue. The daemon does not rotate it; configure
+  external `logrotate` for retention. The file is mode `0600`; symlinks and
+  non-regular files are rejected. If it is not writable or cannot be secured,
+  the daemon warns once and uses stderr. If an append fails, the line also goes
+  to stderr and the event stays queued as `drop_pending` for the next start.
 - **No log replay.** Startup starts each source at the current end of file;
   pre-start log content is not replayed. Pending notifications are different:
   they are persisted in the queue JSON and delivered after restart.

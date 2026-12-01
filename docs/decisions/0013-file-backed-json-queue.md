@@ -31,8 +31,15 @@ an in-memory list.
 - Events are remapped to current source order by `source_path`, not by persisted
   numeric index. Events whose source no longer exists are dropped with reason
   `source_removed`.
+- A drop record is written and fsynced before the event leaves the queue. If the
+  record cannot be written, the event stays in the queue with state
+  `drop_pending` and its reason; the next start retries the record. A crash
+  between the record and the queue save can duplicate a dropped-log line, never
+  lose the record.
 - Capacity and overflow rules stay those of ADR-0008: default `10` per source,
-  maximum `100`, oldest same-source event dropped and logged.
+  maximum `100`, oldest same-source pending event recorded and removed first.
+  In-flight events are never evicted; if only in-flight events remain, the new
+  event is recorded as `queue_full`.
 - A missing queue file starts empty. A corrupt or unreadable queue is a loud
   startup error; it is never silently discarded.
 - SIGTERM/SIGINT leave queued events on disk for the next start. Reload drains
@@ -61,6 +68,9 @@ an in-memory list.
   successful fsync.
 - A crash cannot duplicate a notification. An event left `inflight` may be lost,
   but it is logged as `delivery_unconfirmed`, never silently discarded.
+- A dropped-log write failure keeps the event as `drop_pending`, so a broken log
+  cannot turn into a lost event. The cost is a queued item that is not delivered
+  and not yet recorded.
 - A retry after a lost D-Bus reply can still duplicate one notification;
   exactly-once across a crash and a network reply is not achievable.
 - The queue file is bounded by the same per-source capacities and line cap, plus

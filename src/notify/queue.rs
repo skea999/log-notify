@@ -6,8 +6,9 @@
 //! power loss leaves either the previous or the new queue, never a partial
 //! JSON document.
 //!
-//! Delivery is at-least-once: the worker peeks, delivers, then acknowledges.
-//! A crash after delivery but before acknowledgement can duplicate one event.
+//! Delivery is crash-precise: the worker marks an event `inflight` before
+//! sending and acknowledges after. A crash leaves `inflight`; the next start
+//! records it as `delivery_unconfirmed` and does not retry it.
 
 use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
@@ -89,6 +90,8 @@ struct QueueItem {
     id: u64,
     #[serde(default)]
     state: ItemState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    drop_reason: Option<DropReason>,
     event: NotificationEvent,
 }
 
@@ -97,6 +100,8 @@ enum ItemState {
     #[default]
     Pending,
     Inflight,
+    /// Terminal drop; the dropped-event record still has to be written.
+    DropPending,
 }
 
 #[derive(Debug)]
@@ -164,8 +169,9 @@ impl EventQueue {
         Err(QueueError::NoStateDir)
     }
 
-    /// Enqueue an event, evicting the oldest event of the same source when its
-    /// capacity is reached. The new event is durable before this returns.
+    /// Enqueue an event, evicting the oldest pending event of the same source
+    /// when its capacity is reached. The new event is durable before this
+    /// returns. No event leaves the queue before its drop record is durable.
     pub fn push(&self, event: NotificationEvent) {
         let state = self
             .state
@@ -197,44 +203,74 @@ impl EventQueue {
             Err(error) => {
                 drop(state);
                 eprintln!("log-notify: cannot read queue: {error}");
+                self.dropped.log(&DroppedEvent {
+                    event,
+                    reason: DropReason::StorageFailed,
+                    detail: Some(error.to_string()),
+                });
                 return;
             }
         };
-        let mut overflow = None;
         let count = file
             .events
             .iter()
             .filter(|item| item.event.source == source)
             .count();
-        if count >= capacity
-            && let Some(position) = file
+        if count >= capacity {
+            let position = file
                 .events
                 .iter()
-                .position(|item| item.event.source == source)
-            && let Some(dropped) = file.events.remove(position)
-        {
-            overflow = Some(DroppedEvent {
-                event: dropped.event,
+                .position(|item| item.event.source == source && item.state == ItemState::Pending);
+            let Some(position) = position else {
+                drop(state);
+                self.dropped.log(&DroppedEvent {
+                    event,
+                    reason: DropReason::QueueFull,
+                    detail: Some("queue holds only in-flight events".to_owned()),
+                });
+                return;
+            };
+            let evicted = file.events.get(position).map(|item| item.event.clone());
+            let Some(evicted_event) = evicted else {
+                drop(state);
+                return;
+            };
+            let evicted = DroppedEvent {
+                event: evicted_event,
                 reason: DropReason::QueueFull,
                 detail: None,
-            });
+            };
+            if !self.dropped.log(&evicted) {
+                drop(state);
+                self.dropped.log(&DroppedEvent {
+                    event,
+                    reason: DropReason::QueueFull,
+                    detail: Some("dropped-event log unavailable".to_owned()),
+                });
+                return;
+            }
+            file.events.remove(position);
         }
+        let unsaved = event.clone();
         let id = file.next_id;
         file.next_id = file.next_id.saturating_add(1);
         file.events.push_back(QueueItem {
             id,
             state: ItemState::Pending,
+            drop_reason: None,
             event,
         });
         if let Err(error) = self.save(&file) {
             drop(state);
             eprintln!("log-notify: cannot persist queue: {error}");
+            self.dropped.log(&DroppedEvent {
+                event: unsaved,
+                reason: DropReason::StorageFailed,
+                detail: Some(error.to_string()),
+            });
             return;
         }
         drop(state);
-        if let Some(dropped) = overflow {
-            self.dropped.log(&dropped);
-        }
         self.ready.notify_one();
     }
 
@@ -377,24 +413,48 @@ impl EventQueue {
 
     fn remap_and_save(&self) -> Result<(), QueueError> {
         let mut file = self.load_or_default()?;
-        let mut dropped = Vec::new();
-        file.events.retain_mut(|item| {
-            if item.state == ItemState::Inflight {
-                dropped.push((item.event.clone(), DropReason::DeliveryUnconfirmed));
-                return false;
+        let mut kept = VecDeque::with_capacity(file.events.len());
+        while let Some(mut item) = file.events.pop_front() {
+            let reason = match item.state {
+                ItemState::Inflight => Some(DropReason::DeliveryUnconfirmed),
+                ItemState::DropPending => {
+                    Some(item.drop_reason.unwrap_or(DropReason::SourceRemoved))
+                }
+                ItemState::Pending => {
+                    if let Some(index) = self
+                        .active_paths
+                        .iter()
+                        .position(|path| path == &item.event.source_path)
+                    {
+                        item.event.source = index;
+                        None
+                    } else {
+                        Some(DropReason::SourceRemoved)
+                    }
+                }
+            };
+            let Some(reason) = reason else {
+                kept.push_back(item);
+                continue;
+            };
+            let recorded = self.dropped.log(&DroppedEvent {
+                event: item.event.clone(),
+                reason,
+                detail: None,
+            });
+            if recorded {
+                continue;
             }
-            if let Some(index) = self
-                .active_paths
-                .iter()
-                .position(|path| path == &item.event.source_path)
-            {
-                item.event.source = index;
-                true
-            } else {
-                dropped.push((item.event.clone(), DropReason::SourceRemoved));
-                false
-            }
-        });
+            eprintln!(
+                "log-notify: cannot record {} for {}; keeping the event queued",
+                reason.as_str(),
+                item.event.source_path.display()
+            );
+            item.state = ItemState::DropPending;
+            item.drop_reason = Some(reason);
+            kept.push_back(item);
+        }
+        file.events = kept;
         if file.next_id == 0 {
             file.next_id = file
                 .events
@@ -403,15 +463,7 @@ impl EventQueue {
                 .max()
                 .map_or(1, |id| id + 1);
         }
-        self.save(&file)?;
-        for (event, reason) in dropped {
-            self.dropped.log(&DroppedEvent {
-                event,
-                reason,
-                detail: None,
-            });
-        }
-        Ok(())
+        self.save(&file)
     }
 
     fn load_or_default(&self) -> Result<QueueFile, QueueError> {

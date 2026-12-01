@@ -209,14 +209,20 @@ Per-source, monotonic clock, no persistence.
 - Per-source event counts enforce `queue_capacity`.
 - Default capacity: `10` per source. Allowed range: `1..=100`.
 - Disk bound: `sum(queue_capacity) * line_cap_bytes`, plus JSON overhead.
-- Overflow: remove the oldest event of the same source, write it to the
-  dropped-event log with reason `queue_full`, push the new event.
+- Overflow: record the oldest pending event of the same source in the
+  dropped-event log with reason `queue_full`, then remove it and push the new
+  event. In-flight events are never evicted; when only in-flight events remain,
+  the new event is recorded as `queue_full` instead.
 - Durability: write a temporary file, fsync, rename over the queue, fsync the
   directory. Mode `0600`; symlinks and non-regular queue paths are rejected.
-- Delivery uses `pending` and `inflight` states. The worker claims an event
-  before sending and acknowledges after. An `inflight` event left by a crash is
-  logged as `delivery_unconfirmed` on restart and is not retried, so a crash
-  cannot duplicate it. The uncertain event may be lost, but never silently.
+- Delivery uses `pending`, `inflight`, and `drop_pending` states. The worker
+  claims an event before sending and acknowledges after. An `inflight` event left
+  by a crash is logged as `delivery_unconfirmed` on restart and is not retried, so
+  a crash cannot duplicate it. The uncertain event may be lost, but never
+  silently.
+- A drop record is durable before the event leaves the queue. If the dropped-log
+  write fails, the line also goes to stderr and the event stays as
+  `drop_pending`; the next start retries the record with the same reason.
 - A retry after a lost D-Bus reply can still duplicate one notification;
   exactly-once delivery across a crash and a network reply is not achievable
   without receiver-side transaction support.
@@ -275,10 +281,14 @@ Per-source, monotonic clock, no persistence.
 
 - Path: `general.dropped_log`, default `/var/log/log-notify.log`.
 - One line per drop: timestamp, source path, reason, summary, body.
+- Each record is flushed and fsynced before the queue removes the event.
 - Newlines and control characters in the body are replaced with spaces so one
   event stays on one line.
-- If the file cannot be opened or written, warn once on stderr and use stderr.
+- If the file cannot be opened or secured, warn once on stderr and use stderr
+  for all records. If an append fails, write the line to stderr and return
+  `false`; the caller keeps the event as `drop_pending` for the next start.
   A failed diagnostic write never stops tailing.
+- A newly created log file's directory entry is fsynced at open.
 - Rotation is external, not the application's job. Use `logrotate` with
   copytruncate, or a tool-owned rotation policy. The daemon only appends.
 
@@ -299,13 +309,14 @@ Per-source, monotonic clock, no persistence.
 | Line longer than cap | Keep cap, discard rest, match once at newline | Decided |
 | File shrinks or is truncated/refilled | Size or first-byte fingerprint reset to 0 | Decided |
 | Inode changes | Open the new file, drain the old inode in bounded batches | Decided |
-| Queue full | Drop oldest of same source, log `queue_full` | Decided |
+| Queue full | Record oldest pending of same source, log `queue_full`, then remove it | Decided |
 | Queue file missing | Start with an empty queue | Decided |
-| Queue file corrupt or unreadable | Exit non-zero with the queue path | Decided |
+| Queue file corrupt or unreadable at startup | Exit non-zero with the queue path | Decided |
+| Queue file unreadable at runtime | Record the new event as `storage_failed`, keep running | Decided |
 | Persisted source removed | Drop event, log `source_removed` | Decided |
 | Notification service absent | Drop, log `no_service`, keep tailing | Decided |
 | Transient D-Bus failure | Retry 1/2/4 s, then drop and log | Decided |
-| Dropped log unwritable | Warn once, fall back to stderr | Decided |
+| Dropped log unwritable | Warn once, fall back to stderr; keep the event as `drop_pending` | Decided |
 | Second instance | Exit non-zero | Decided |
 | SIGTERM / SIGINT | Close watchers, stop worker, leave queue on disk, exit 0 | Decided |
 | Worker panic | Log, wake shutdown, exit non-zero, service manager restarts | Decided |

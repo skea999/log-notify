@@ -1,7 +1,7 @@
 //! Dropped-event log.
 
 use std::fs::{File, OpenOptions, Permissions};
-use std::io::{BufWriter, Write};
+use std::io::{self, BufWriter, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::Mutex;
@@ -27,6 +27,7 @@ impl DroppedLog {
     /// stderr; the daemon keeps running.
     #[must_use]
     pub fn open(path: &Path) -> Self {
+        let existed = path.exists();
         match OpenOptions::new()
             .create(true)
             .append(true)
@@ -55,6 +56,9 @@ impl DroppedLog {
                         path.display()
                     );
                     return Self::stderr();
+                }
+                if !existed {
+                    sync_parent(path);
                 }
                 Self {
                     writer: Mutex::new(DroppedWriter::File(BufWriter::new(file))),
@@ -110,25 +114,63 @@ impl DroppedLog {
         }
     }
 
-    /// Write one dropped event.
-    pub fn log(&self, dropped: &DroppedEvent) {
+    /// Write one dropped event and make it durable before returning.
+    ///
+    /// Returns `true` when the record is durably in the dropped-event log. When
+    /// the log file cannot be written, the same line is written to stderr and
+    /// `false` is returned so the caller keeps the event for a later attempt.
+    /// In stderr mode the return value reports whether stderr accepted the line.
+    pub fn log(&self, dropped: &DroppedEvent) -> bool {
         let line = format_dropped(dropped);
         let mut writer = self
             .writer
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let result = match &mut *writer {
+        match &mut *writer {
             DroppedWriter::File(file) => {
-                file.write_all(line.as_bytes()).and_then(|()| file.flush())
+                let result = file
+                    .write_all(line.as_bytes())
+                    .and_then(|()| file.flush())
+                    .and_then(|()| file.get_ref().sync_data());
+                match result {
+                    Ok(()) => true,
+                    Err(error) => {
+                        drop(writer);
+                        write_stderr(&format!(
+                            "log-notify: cannot write dropped event to log: {error}; event kept for retry\n"
+                        ));
+                        write_stderr(&line);
+                        false
+                    }
+                }
             }
-            DroppedWriter::Stderr => {
-                eprint!("{line}");
-                Ok(())
-            }
-        };
-        if let Err(error) = result {
-            eprintln!("log-notify: cannot write dropped event: {error}");
+            DroppedWriter::Stderr => write_stderr(&line),
         }
+    }
+}
+
+fn write_stderr(text: &str) -> bool {
+    let stderr = io::stderr();
+    let mut stderr = stderr.lock();
+    stderr
+        .write_all(text.as_bytes())
+        .and_then(|()| stderr.flush())
+        .is_ok()
+}
+
+/// Make a newly created log file's directory entry durable.
+fn sync_parent(path: &Path) {
+    let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    else {
+        return;
+    };
+    if let Err(error) = File::open(parent).and_then(|directory| directory.sync_all()) {
+        eprintln!(
+            "log-notify: cannot sync dropped log directory {}: {error}",
+            parent.display()
+        );
     }
 }
 

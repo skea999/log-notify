@@ -2,6 +2,21 @@
 
 All notable changes to this project are documented in this file (Keep a Changelog format, newest first). Policy: `.opencode/rules/workflow.md`.
 
+## [Unreleased] — 2026-12-01
+
+### Fixed
+
+- Dropped-event records are written and fsynced before the event leaves the queue. Previously the queue was saved first: a crash between the save and the log write could remove an `inflight` event without recording it.
+- If a dropped-event append fails, the line also goes to stderr and the event stays queued as `drop_pending`. The next start retries the record with the same reason.
+- Queue push failures (unreadable or unwritable queue) record the new event as `storage_failed` instead of only printing to stderr.
+- Queue overflow no longer evicts an in-flight event. When only in-flight events remain, the new event is recorded as `queue_full`.
+- The worker acknowledges a terminally dropped event only after its record is durable. Otherwise it stops with an error and the event is retried on the next start.
+- A newly created dropped-event log fsyncs its directory entry.
+
+### Tests
+
+- Added overflow-in-flight and corrupt-queue `storage_failed` coverage; 132 tests total.
+
 ## [0.2.6] — 2026-12-01
 
 ### Release

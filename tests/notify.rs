@@ -14,8 +14,8 @@ use std::time::Duration;
 use common::TestDir;
 use log_notify::config::Urgency;
 use log_notify::notify::{
-    DeliveryState, DroppedLog, EventQueue, NotificationEvent, Notifier, NotifyError, Sleep, Worker,
-    deliver_event,
+    Delivery, DeliveryState, DroppedLog, EventQueue, NotificationEvent, Notifier, NotifyError,
+    Sleep, Worker, deliver_event,
 };
 
 type Calls = Arc<Mutex<Vec<(usize, u32)>>>;
@@ -217,6 +217,39 @@ fn capacities_are_independent_per_source() {
 }
 
 #[test]
+fn queue_overflow_does_not_evict_inflight_events() {
+    let dir = TestDir::new("notify");
+    let (queue, path) = queue_fixture(&dir, 1);
+
+    queue.push(event(0, "a"));
+    let (id, _) = queue.peek().expect("event");
+    assert!(queue.claim(id));
+    queue.push(event(0, "b"));
+
+    assert_eq!(queue.len(), 1);
+    queue.ack(id);
+    assert!(queue.is_empty());
+
+    let log = read_log(&path);
+    assert!(log.contains("queue_full"), "{log}");
+    assert!(log.contains("in-flight"), "{log}");
+    assert!(log.contains("\tb\n"), "{log}");
+}
+
+#[test]
+fn queue_read_failure_records_the_new_event_as_storage_failed() {
+    let dir = TestDir::new("notify");
+    let (queue, path) = queue_fixture(&dir, 1);
+
+    fs::write(dir.file("queue.json"), b"{ not json").expect("corrupt queue");
+    queue.push(event(0, "unrecorded"));
+
+    let log = read_log(&path);
+    assert!(log.contains("storage_failed"), "{log}");
+    assert!(log.contains("\tunrecorded\n"), "{log}");
+}
+
+#[test]
 fn worker_retries_transient_then_succeeds() {
     let dir = TestDir::new("notify");
     let (queue, mut worker, calls, sleeps, path) = spawn_worker(
@@ -415,7 +448,7 @@ fn cancelled_delivery_does_not_call_the_notifier() {
         0,
         &stopped,
     );
-    assert!(result.is_none());
+    assert!(matches!(result, Delivery::Dropped));
     assert!(calls.lock().unwrap().is_empty());
     assert!(sleeps.lock().unwrap().is_empty());
     assert!(read_log(&path).contains("shutdown"));
@@ -439,7 +472,7 @@ fn cancellation_during_retry_stops_before_next_call() {
         0,
         &stopped,
     );
-    assert!(result.is_none());
+    assert!(matches!(result, Delivery::Dropped));
     assert_eq!(calls.lock().unwrap().len(), 1);
     let log = read_log(&path);
     assert!(log.contains("shutdown"), "{log}");
@@ -463,7 +496,7 @@ fn retry_resets_the_replacement_id() {
         42,
         &stopped,
     );
-    assert_eq!(result, Some(9));
+    assert_eq!(result, Delivery::Delivered(9));
     assert_eq!(*calls.lock().unwrap(), vec![(0, 42), (0, 0)]);
     assert_eq!(*sleeps.lock().unwrap(), vec![Duration::from_secs(1)]);
 }

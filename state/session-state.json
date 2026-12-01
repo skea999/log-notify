@@ -1,10 +1,11 @@
 {
   "goal": "log-notify v0.1: Rust daemon that tails configured log files, matches per-source regexes, and emits freedesktop notifications through D-Bus with reliable bounded delivery.",
-  "status": "v0.2.6-released-2026-12-01",
+  "status": "dropped-log-durability-2026-12-01",
   "active_goals": [
-    "v0.2.6 released 2026-12-01: JSON queue with pending/inflight state, crash-uncertain events logged as delivery_unconfirmed and not retried.",
-    "CI image: Alpine 3.24 stable digest-pinned, non-root; cargo-geiger/cargo-machete/gitleaks from edge/testing only, exact versions.",
-    "All 130 tests are blocking; no ignored tests."
+    "Every queued event that is not delivered is durably recorded in the dropped-event log before it leaves the queue.",
+    "Crash leaves inflight; next start logs delivery_unconfirmed and does not retry, so a crash cannot duplicate.",
+    "Dropped-log write failure keeps the event as drop_pending and retries the record on the next start.",
+    "All 132 tests are blocking; no ignored tests."
   ],
   "decisions": [
     "Rust stable, edition 2024, single binary, Linux only, synchronous main loop, inotify-driven with no polling.",
@@ -87,7 +88,12 @@
     "v0.2.6 tag CI 46678103716 green; release assets published; nix/binary.nix pinned by 347f14d.",
     "Queue delivery is pending -> inflight -> ack; a crash leaves an inflight item that is logged delivery_unconfirmed and not retried, preventing crash duplicates.",
     "A retry after a lost D-Bus reply can still duplicate; exactly-once across crash and network is impossible without receiver transactions.",
-    "Retired-inode writes after first EOF remain outside the contract; no bounded scheme can guarantee them."
+    "Retired-inode writes after first EOF remain outside the contract; no bounded scheme can guarantee them.",
+    "DroppedLog::log flushes, fsyncs, and returns whether the record is durable; on file failure it also writes stderr and returns false.",
+    "remap_and_save writes delivery_unconfirmed/source_removed records before saving the queue; failures keep the item as drop_pending with its reason.",
+    "Queue push records overflow and storage failures; overflow never evicts an inflight event.",
+    "Worker acks a terminal drop only after the record is durable; otherwise it stops and the next start retries the record.",
+    "Remaining loss window: a line read but not yet enqueued when the process dies; closing it needs durable tail offsets or a write-ahead record."
   ],
   "risks": [
     "Watcher warnings are not yet printed by a CLI; T10 must consume them.",
@@ -97,6 +103,6 @@
     "Session-memory scripts fail on this host with Nix libc relocation errors; context-mode ctx_* tools and this state file are the working alternative."
   ],
   "next_actions": [
-    "No release action pending."
+    "Full verify passed; 132 tests; duplicate gate 0 clones. Release v0.2.7 only on request."
   ]
 }

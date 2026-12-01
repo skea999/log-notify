@@ -73,13 +73,15 @@ log-notify [--config PATH] [--dry-run] [--once] [--verbose] [--version]
 - Config and regex validation fail loud: file, line, reason, non-zero exit.
 - Every notification failure is logged truthfully; never retry-spam.
 - Main loop never blocks on D-Bus. Per-source queues are bounded (`10` default,
-  `100` max); overflow and terminal delivery failures go to the dropped-event log.
+  `100` max); overflow and terminal delivery failures go to the dropped-event
+  log. A drop record is written and fsynced before the event leaves the queue.
 - The queue is a single atomic JSON file under
   `$XDG_STATE_HOME/log-notify/queue.json` (fallback
   `~/.local/state/log-notify/queue.json`), not an in-memory event list. Events
-  are `pending` or `inflight`; a crash leaves at most an `inflight` event,
-  logged as `delivery_unconfirmed` and not retried. A crash does not duplicate a
-  notification.
+  are `pending`, `inflight`, or `drop_pending`; a crash leaves at most an
+  `inflight` event, logged as `delivery_unconfirmed` and not retried. A crash
+  does not duplicate a notification. If a drop record cannot be written, the
+  event stays as `drop_pending` and is retried on the next start.
 - Queue files are mode `0600`, written via temp file + fsync + rename + directory
   fsync. A corrupt queue is a loud startup error, never silently discarded.
 - Rotation drains the old inode in bounded batches; the new file opens
