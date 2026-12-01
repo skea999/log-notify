@@ -2,6 +2,27 @@
 
 All notable changes to this project are documented in this file (Keep a Changelog format, newest first). Policy: `.opencode/rules/workflow.md`.
 
+## [0.2.2] — 2026-12-01
+
+### Fixed
+
+- Bound retired-inode rotation drain to `READ_BUDGET_BYTES` and a line cap per wake; open the new file immediately and keep the old tailer in a draining state. A missing/recreated source no longer drops unread old-inode lines.
+- Reject non-regular sources (FIFO, directory, device) with a typed error; open with `O_NONBLOCK` and `fstat` so startup and rotation cannot block. Apply the same rule to the dropped-event log.
+- Make reload transactional: pre-open new sources, return a typed error, and keep the old watcher/config on failure. Reload now drains the old worker instead of discarding queued notifications.
+- Bound worker joins on shutdown/reload and make retry sleeps cancellation-aware. Catch worker panics, wake the main loop, and exit non-zero so the service manager restarts.
+- Escape notification summary/body for D-Bus markup and replace control/bidi characters; sanitize stderr and dry-run output. Dry-run reload no longer creates the dropped log.
+- Keep a runtime-wide worker-panic flag so a worker retired by reload or a join timeout still exits non-zero. `wait()` polls shutdown/reload before returning a line batch, so a firehose source cannot starve control signals.
+- Require absolute source and dropped-log paths; normalize/canonicalize duplicate and collision checks. Compare the dropped log's dev/ino against source paths and recheck open source identities.
+- Open the dropped log with `O_NOFOLLOW`; secure it only after the alias check, so a rejected hardlink does not chmod a monitored log. Symlinked dropped logs and chmod failures fall back to stderr.
+- Reload preserves the pending drain schedule and matches sources by canonical path, so a spelling change does not reopen at EOF.
+- Retry reads on `EINTR`; return an error instead of spinning on poll `ERR`/`HUP`/`NVAL`; fix the zero-length fingerprint baseline.
+- OpenRC refuses a root start; the systemd user unit sets `ConditionUser=!root`; the lock refuses symlinks and unsafe runtime directories.
+- CI image is Alpine 3.24 pinned by digest, with stable package versions, a non-root user, and pinned upstream `cargo-machete`/`gitleaks`. `cargo-geiger` is not in stable Alpine; the compile-time `forbid(unsafe_code)` lint is the gate.
+
+### Tests
+
+- Added drain-budget, delete/recreate unread, FIFO/directory rejection, dropped-log mode/FIFO, symlink-target watch, config alias, zero fingerprint, worker panic/cancellation/replaces-ID, `--once` no-bus, dry-run dropped-log, and sanitized-summary tests.
+
 ## [0.2.1] — 2026-12-01
 
 ### Release

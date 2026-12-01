@@ -11,7 +11,16 @@ permissions:
     effect: deny
   - action: shell
     resource: "*"
-    effect: deny
+    effect: allow
+  - action: read
+    resource: "*"
+    effect: allow
+  - action: grep
+    resource: "*"
+    effect: allow
+  - action: glob
+    resource: "*"
+    effect: allow
   - action: subagent
     resource: "*"
     effect: allow

@@ -1,10 +1,10 @@
 {
   "goal": "log-notify v0.1: Rust daemon that tails configured log files, matches per-source regexes, and emits freedesktop notifications through D-Bus with reliable bounded delivery.",
-  "status": "v0.2.1-released-2026-12-01",
+  "status": "v0.2.2-tagged-locally-push-blocked",
   "active_goals": [
-    "v0.2.0 released 2026-11-30.",
-    "v0.2.1 released 2026-12-01 with review hardening, notify split, external-rotation docs, and user-session service files.",
-    "Log access docs recommend a dedicated group or per-file ACL; privileged-reader split is deferred."
+    "v0.2.1 released 2026-12-01.",
+    "v0.2.2 review hardening implemented on main (uncommitted): bounded drain, transactional reload, worker lifecycle, notification sanitization, non-regular rejection, path identity, symlink watches.",
+    "Pass 3 independent review completed; full containerized verify passes on v0.2.2."
   ],
   "decisions": [
     "Rust stable, edition 2024, single binary, Linux only, synchronous main loop, inotify-driven with no polling.",
@@ -65,7 +65,12 @@
     "v0.2.1 is the patch release for review hardening and service packaging.",
     "Log access guidance leads with a dedicated log-notify group or per-file ACL; adding the user to adm/audit is explicitly discouraged.",
     "If raw root-only logs must stay unreadable by the desktop user, the fix is a separate privileged-reader + unprivileged-notifier design, not a packaging option.",
-    "v0.2.1 tag CI 46533160512 green; release assets published; nix/binary.nix pinned by 17472b7."
+    "v0.2.1 tag CI 46533160512 green; release assets published; nix/binary.nix pinned by 17472b7.",
+    "Bounded retired-inode drain keeps old tailer in SourceState::draining and opens the new file immediately.",
+    "Reload is transactional and drains the old worker; joins are bounded and a runtime-wide panic flag forces non-zero exit.",
+    "Notification text is escaped and control/bidi stripped; dry-run never creates the dropped log.",
+    "Source/dropped-log paths are absolute and canonicalized; dev/ino collision checks run at startup, reload, and runtime.",
+    "Service files remain user-session only; OpenRC refuses root, systemd sets ConditionUser=!root."
   ],
   "risks": [
     "Watcher warnings are not yet printed by a CLI; T10 must consume them.",
@@ -75,7 +80,8 @@
     "Session-memory scripts fail on this host with Nix libc relocation errors; context-mode ctx_* tools and this state file are the working alternative."
   ],
   "next_actions": [
-    "Confirm main CI after the release documentation commit.",
-    "Decide later whether a privileged reader is needed for root-only logs."
+    "Unlock the login keyring or provide a GitHub token, then push main and tag v0.2.2.",
+    "Confirm tag CI, release assets, and nix/binary.nix pin.",
+    "Record release CI/pin in CHANGELOG and state."
   ]
 }

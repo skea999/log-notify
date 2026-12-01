@@ -310,6 +310,97 @@ summary = "s"
 }
 
 #[test]
+fn rejects_parent_dir_source_alias() {
+    let text = r#"
+[[source]]
+path = "/var/log/a.log"
+pattern = "x"
+summary = "s"
+[[source]]
+path = "/var/log/sub/../a.log"
+pattern = "y"
+summary = "t"
+"#;
+    let err = Config::parse(Path::new("test.toml"), text).expect_err("aliased source");
+    assert!(matches!(err, ConfigError::Validation { .. }));
+    assert!(format!("{err}").contains("duplicate path"));
+}
+
+#[test]
+fn rejects_parent_dir_dropped_log_alias() {
+    let text = r#"
+[general]
+dropped_log = "/var/log/sub/../a.log"
+[[source]]
+path = "/var/log/a.log"
+pattern = "x"
+summary = "s"
+"#;
+    let err = Config::parse(Path::new("test.toml"), text).expect_err("aliased dropped log");
+    assert!(matches!(err, ConfigError::Validation { .. }));
+    assert!(format!("{err}").contains("must not equal source path"));
+}
+
+#[test]
+fn rejects_relative_dropped_log() {
+    let text = r#"
+[general]
+dropped_log = "dropped.log"
+[[source]]
+path = "/var/log/a.log"
+pattern = "x"
+summary = "s"
+"#;
+    let err = Config::parse(Path::new("test.toml"), text).expect_err("relative dropped log");
+    assert!(matches!(err, ConfigError::Validation { .. }));
+    assert!(format!("{err}").contains("must be an absolute path"));
+}
+
+#[test]
+fn rejects_root_parent_alias() {
+    let text = r#"
+[[source]]
+path = "/a.log"
+pattern = "x"
+summary = "s"
+[[source]]
+path = "/../a.log"
+pattern = "y"
+summary = "t"
+"#;
+    let err = Config::parse(Path::new("test.toml"), text).expect_err("root alias");
+    assert!(matches!(err, ConfigError::Validation { .. }));
+    assert!(format!("{err}").contains("duplicate path"));
+}
+
+#[test]
+fn rejects_relative_source_path() {
+    let text = r#"
+[[source]]
+path = "a.log"
+pattern = "x"
+summary = "s"
+"#;
+    let err = Config::parse(Path::new("test.toml"), text).expect_err("relative source");
+    assert!(matches!(err, ConfigError::Validation { .. }));
+    assert!(format!("{err}").contains("path must be absolute"));
+}
+
+#[test]
+fn rejects_zero_queue_capacity() {
+    let text = r#"
+[[source]]
+path = "/var/log/a.log"
+pattern = "x"
+summary = "s"
+queue_capacity = 0
+"#;
+    let err = Config::parse(Path::new("test.toml"), text).expect_err("zero queue");
+    assert!(matches!(err, ConfigError::Validation { .. }));
+    assert!(format!("{err}").contains("queue_capacity must be 1"));
+}
+
+#[test]
 fn rejects_line_cap_above_max() {
     let text = format!(
         r#"

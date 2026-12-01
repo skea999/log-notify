@@ -1,8 +1,10 @@
 //! Daemon runtime: config state, watcher, queue/worker, and reload.
 
+use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Instant;
 
@@ -14,9 +16,9 @@ use crate::cooldown::CooldownSet;
 use crate::lock::Lock;
 use crate::notify::{
     self, DroppedLog, DryRunNotifier, EventQueue, NotificationEvent, Notifier, SystemSleep, Worker,
-    ZbusNotifier,
+    ZbusNotifier, one_line,
 };
-use crate::watch::{TailedLine, Wake, Watcher};
+use crate::watch::{ShutdownHandle, TailedLine, Wake, Watcher};
 
 /// Runtime flags derived from the CLI.
 #[derive(Debug, Clone, Copy, Default)]
@@ -41,6 +43,7 @@ pub struct Runtime {
     dropped: Arc<DroppedLog>,
     cooldowns: CooldownSet,
     server: Option<Server>,
+    panic_flag: Arc<AtomicBool>,
     dry_run: DryRunNotifier,
     zbus: ZbusNotifier,
     _lock: Lock,
@@ -67,9 +70,27 @@ impl Runtime {
         let lock = Lock::acquire_default()?;
         let watcher = Watcher::new(&paths, config.general.line_cap_bytes)?;
         install_signal_handlers(&watcher)?;
-        let dropped = Arc::new(DroppedLog::open(&config.general.dropped_log));
+        let dropped = if options.dry_run {
+            Arc::new(DroppedLog::stderr())
+        } else {
+            let dropped = DroppedLog::open(&config.general.dropped_log);
+            if let Some(collision) = dropped_collision(&dropped, &paths) {
+                return Err(
+                    format!("general.dropped_log aliases source {}", collision.display()).into(),
+                );
+            }
+            Arc::new(dropped.secure())
+        };
         let cooldowns = CooldownSet::new(cooldown_secs(&config, &active));
-        let server = start_server(options, &config, &active, &dropped);
+        let panic_flag = Arc::new(AtomicBool::new(false));
+        let server = start_server(
+            options,
+            &config,
+            &active,
+            &dropped,
+            watcher.shutdown_handle(),
+            Arc::clone(&panic_flag),
+        );
 
         Ok(Self {
             config_path,
@@ -81,6 +102,7 @@ impl Runtime {
             dropped,
             cooldowns,
             server,
+            panic_flag,
             dry_run: DryRunNotifier,
             zbus: ZbusNotifier::default(),
             _lock: lock,
@@ -93,6 +115,17 @@ impl Runtime {
             self.print_warnings();
             let wake = self.watcher.wait()?;
             self.print_warnings();
+
+            if self.panic_flag.load(Ordering::Acquire) {
+                self.stop_server();
+                return Err("notifier worker panicked".into());
+            }
+            if let Some(path) = self.dropped_identity_collision() {
+                self.stop_server();
+                return Err(
+                    format!("general.dropped_log aliases source {}", path.display()).into(),
+                );
+            }
 
             match wake {
                 Wake::Shutdown => break,
@@ -189,8 +222,26 @@ impl Runtime {
                     new_config.general.dropped_log == self.config.general.dropped_log;
                 let same_capacities =
                     capacities(&new_config, &new_active) == capacities(&self.config, &self.active);
-                self.watcher
-                    .reconfigure(&new_paths, new_config.general.line_cap_bytes);
+                let new_dropped = if same_dropped || self.options.dry_run {
+                    None
+                } else {
+                    let dropped = DroppedLog::open(&new_config.general.dropped_log);
+                    if let Some(collision) = dropped_collision(&dropped, &new_paths) {
+                        eprintln!(
+                            "log-notify: reload rejected: dropped log aliases source {}",
+                            collision.display()
+                        );
+                        return;
+                    }
+                    Some(Arc::new(dropped.secure()))
+                };
+                if let Err(error) = self
+                    .watcher
+                    .reconfigure(&new_paths, new_config.general.line_cap_bytes)
+                {
+                    eprintln!("log-notify: reload failed: {error}");
+                    return;
+                }
                 if same_paths {
                     self.cooldowns
                         .update_windows(cooldown_secs(&new_config, &new_active));
@@ -199,11 +250,17 @@ impl Runtime {
                 }
 
                 if !(same_paths && same_dropped && same_capacities) {
-                    self.stop_server();
-                    let new_dropped = Arc::new(DroppedLog::open(&new_config.general.dropped_log));
-                    let new_server =
-                        start_server(self.options, &new_config, &new_active, &new_dropped);
-                    self.dropped = new_dropped;
+                    let dropped = new_dropped.unwrap_or_else(|| Arc::clone(&self.dropped));
+                    self.drain_server();
+                    let new_server = start_server(
+                        self.options,
+                        &new_config,
+                        &new_active,
+                        &dropped,
+                        self.watcher.shutdown_handle(),
+                        Arc::clone(&self.panic_flag),
+                    );
+                    self.dropped = dropped;
                     self.server = new_server;
                 }
 
@@ -222,6 +279,12 @@ impl Runtime {
         }
     }
 
+    fn drain_server(&mut self) {
+        if let Some(mut server) = self.server.take() {
+            server.worker.drain();
+        }
+    }
+
     fn print_warnings(&mut self) {
         for warning in self.watcher.take_warnings() {
             if self.options.verbose {
@@ -230,6 +293,18 @@ impl Runtime {
                 eprintln!("log-notify: {warning}");
             }
         }
+    }
+
+    fn dropped_identity_collision(&self) -> Option<PathBuf> {
+        let (dropped_dev, dropped_ino) = self.dropped.identity()?;
+        let current = fs::metadata(&self.config.general.dropped_log).ok()?;
+        if current.dev() != dropped_dev || current.ino() != dropped_ino {
+            return None;
+        }
+        self.watcher
+            .source_identities()
+            .into_iter()
+            .find_map(|(path, dev, ino)| (dev == dropped_dev && ino == dropped_ino).then_some(path))
     }
 }
 
@@ -272,6 +347,8 @@ fn start_server(
     config: &Config,
     active: &[usize],
     dropped: &Arc<DroppedLog>,
+    shutdown: ShutdownHandle,
+    panic_flag: Arc<AtomicBool>,
 ) -> Option<Server> {
     if options.dry_run || options.once {
         return None;
@@ -283,8 +360,18 @@ fn start_server(
         Box::new(ZbusNotifier::default()),
         Arc::clone(dropped),
         Arc::new(SystemSleep),
+        Some(shutdown),
+        panic_flag,
     );
     Some(Server { queue, worker })
+}
+
+fn dropped_collision(dropped: &DroppedLog, paths: &[PathBuf]) -> Option<PathBuf> {
+    let (dropped_dev, dropped_ino) = dropped.identity()?;
+    paths.iter().find_map(|path| {
+        let metadata = fs::metadata(path).ok()?;
+        (metadata.dev() == dropped_dev && metadata.ino() == dropped_ino).then(|| path.clone())
+    })
 }
 
 fn install_signal_handlers(watcher: &Watcher) -> Result<(), Box<dyn std::error::Error>> {
@@ -309,8 +396,8 @@ fn install_signal_handlers(watcher: &Watcher) -> Result<(), Box<dyn std::error::
 fn log_event(event: &NotificationEvent) {
     eprintln!(
         "log-notify: {}: {} [{:?}]",
-        event.source_path.display(),
-        event.summary,
+        one_line(&event.source_path.to_string_lossy()),
+        one_line(&event.summary),
         event.urgency
     );
 }

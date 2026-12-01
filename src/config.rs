@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
 use thiserror::Error;
@@ -203,7 +203,15 @@ impl Config {
             let path_span = raw_source.path.span();
             let source_path = required_text(path, text, number, "path", raw_source.path, true)?;
             let source_path_buf = PathBuf::from(&source_path);
-            if !seen_paths.insert(source_path_buf.clone()) {
+            if !source_path_buf.is_absolute() {
+                return Err(validation(
+                    path,
+                    text,
+                    path_span,
+                    format!("source {number}: path must be absolute"),
+                ));
+            }
+            if !seen_paths.insert(normalized_path(&source_path_buf)) {
                 return Err(validation(
                     path,
                     text,
@@ -286,7 +294,19 @@ impl Config {
             });
         }
 
-        if let Some(source) = sources.iter().find(|source| source.path == dropped_log) {
+        if !dropped_log.is_absolute() {
+            return Err(validation(
+                path,
+                text,
+                dropped_log_span,
+                "general.dropped_log must be an absolute path".to_owned(),
+            ));
+        }
+
+        if let Some(source) = sources
+            .iter()
+            .find(|source| normalized_path(&source.path) == normalized_path(&dropped_log))
+        {
             return Err(validation(
                 path,
                 text,
@@ -378,6 +398,27 @@ fn required_text(
         ));
     }
     Ok(value)
+}
+
+fn normalized_path(path: &Path) -> PathBuf {
+    if let Ok(canonical) = std::fs::canonicalize(path) {
+        return canonical;
+    }
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !normalized.pop() && !normalized.has_root() {
+                    normalized.push("..");
+                }
+            }
+            Component::RootDir | Component::Prefix(_) | Component::Normal(_) => {
+                normalized.push(component.as_os_str());
+            }
+        }
+    }
+    normalized
 }
 
 fn validation(path: &Path, text: &str, span: Range<usize>, message: String) -> ConfigError {

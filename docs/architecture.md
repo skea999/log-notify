@@ -67,7 +67,8 @@ There is no async runtime, no database, and no network listener.
 | `main.rs` | CLI parsing and exit code | Config, watcher, queue, D-Bus |
 | `runtime.rs` | Startup order, config state, reload, dispatch, worker lifecycle | Parse TOML, tail files, call D-Bus |
 | `config.rs` | TOML deserialization, schema validation, regex compilation, template validation, queue capacity validation, precise errors | Watch files |
-| `tail.rs` | Open sources at EOF, inotify watches, read complete lines, partial buffers, line cap, offset and inode tracking, rotation recovery | Match patterns or notify |
+| `tail.rs` | Open sources at EOF, read complete lines, partial buffers, line cap, offset/inode/fingerprint tracking | Watch files or notify |
+| `watch.rs` | inotify watches, ancestor resolution, symlink targets, rotation drain, delete/recreate, reload reconfigure | Parse config or call D-Bus |
 | `notify/` | Bounded queue, notifier worker, retry/backoff, zbus 6.6 backend, dry-run writer, dropped-event log | Read logs or decide cooldown |
 | `cooldown.rs` | Per-source monotonic suppression windows | Send notifications |
 
@@ -117,11 +118,12 @@ For each inotify event:
 3. Ignore events that do not advance the offset.
 4. On shrink (`size < offset`): reset offset to 0 and read from the start of the
    new content. This covers copytruncate.
-5. On inode change (`stat` dev/ino differs): close the old descriptor, reopen the
-   path, seek to the current end, and continue. Do not replay the new file's
-   history.
-6. On delete or move: keep the source configured; log at verbose level. Reopen
-   when the path appears again.
+5. On inode change (`stat` dev/ino differs): open the new path immediately at its
+   current end, keep the old descriptor as `draining`, and read it in bounded
+   batches while the new file is watched. Do not replay the new file's history.
+6. On delete or move: keep the source configured and its descriptor open; log at
+   verbose level. Drain unread bytes on recreation, then open the new path at
+   the current end.
 
 Reading:
 
@@ -154,7 +156,9 @@ Per source:
 
 ```text
 path            configured path
+resolved        canonical target when it exists (for symlink watches)
 fd              open file descriptor (optional while missing)
+draining        retired old-inode fd (bounded drain)
 dev, ino        identity of the open file
 offset          next unread byte
 partial         bytes after the last newline, capped
@@ -170,6 +174,9 @@ Invariants:
   capped prefix is matched once when the newline arrives.
 - No byte is matched twice because of a normal append.
 - A replaced file does not cause a replay of its old content.
+- The old inode is drained in `READ_BUDGET_BYTES` slices across `wait` cycles.
+  The new file is opened immediately; new lines wait behind the bounded drain.
+  A source that disappears keeps its fd and drains it when the path returns.
 
 ## 7. Cooldown
 
@@ -197,8 +204,14 @@ Per-source, monotonic clock, no persistence.
   dropped-event log with reason `queue_full`, push the new event.
 - Enqueue is a short critical section. The worker pops under the same lock and
   sends outside the lock.
-- Shutdown wakes the worker and drains or abandons pending events according to
-  the signal path; no D-Bus call may block shutdown indefinitely.
+- Shutdown wakes the worker and abandons pending events as `shutdown`. Reload
+  drains the old worker and waits a bounded time for in-flight delivery; no
+  D-Bus call may block shutdown or reload indefinitely.
+- Worker panic is recorded in a runtime-wide flag, logged, and wakes the main
+  loop. Even a worker retired by reload or a join timeout exits non-zero, so the
+  service manager can restart it.
+- `wait()` checks the shutdown/reload pipes before returning lines, so a
+  saturated source cannot starve control signals.
 
 ### Worker
 
@@ -211,8 +224,9 @@ Per-source, monotonic clock, no persistence.
     existing window instead of stacking a new one. Critical events use `0` and
     open a new window. The ID resets to `0` after a transient failure or when the
     source is removed.
-  - `app_icon = ""`
-  - `summary` and `body` from the source templates
+- `app_icon = ""`
+  - `summary` and `body` from the source templates, escaped for D-Bus markup
+    and stripped of control/bidi characters at the boundary
   - no actions
   - `urgency` hint: `low = 0`, `normal = 1`, `critical = 2`
   - `expire_timeout`: `-1` for low/normal, `0` for critical (never expire)
@@ -231,8 +245,8 @@ Per-source, monotonic clock, no persistence.
 
 - Path: `general.dropped_log`, default `/var/log/log-notify.log`.
 - One line per drop: timestamp, source path, reason, summary, body.
-- Newlines and control characters in the body are escaped so one event stays on
-  one line.
+- Newlines and control characters in the body are replaced with spaces so one
+  event stays on one line.
 - If the file cannot be opened or written, warn once on stderr and use stderr.
   A failed diagnostic write never stops tailing.
 - Rotation is external, not the application's job. Use `logrotate` with
@@ -247,17 +261,21 @@ Per-source, monotonic clock, no persistence.
 | No enabled sources | Config error | Decided |
 | Log file missing at startup | Warn, watch nearest existing ancestor, continue | Decided |
 | Log file unreadable (permissions) | Exit non-zero, precise path | Decided |
+| Source is not a regular file | Reject with a precise error; never block on a FIFO | Decided |
+| Source path or dropped log is relative | Config error | Decided |
+| Source path or dropped log is an alias | Config error; dev/ino check at startup/reload | Decided |
 | Non-UTF-8 bytes | Lossy conversion per line | Decided |
 | `$XDG_RUNTIME_DIR` unset | `/run/user/<uid>` if present, else exit | Decided |
 | Line longer than cap | Keep cap, discard rest, match once at newline | Decided |
 | File shrinks or is truncated/refilled | Size or first-byte fingerprint reset to 0 | Decided |
-| Inode changes | Drain old inode, reopen new at end | Decided |
+| Inode changes | Open the new file, drain the old inode in bounded batches | Decided |
 | Queue full | Drop oldest of same source, log `queue_full` | Decided |
 | Notification service absent | Drop, log `no_service`, keep tailing | Decided |
 | Transient D-Bus failure | Retry 1/2/4 s, then drop and log | Decided |
 | Dropped log unwritable | Warn once, fall back to stderr | Decided |
 | Second instance | Exit non-zero | Decided |
 | SIGTERM / SIGINT | Close watchers, stop worker, exit 0 | Decided |
+| Worker panic | Log, wake shutdown, exit non-zero, service manager restarts | Decided |
 | SIGHUP | Reload config; invalid config keeps the old one | Decided |
 
 There are no open behavior questions for v0.1.
@@ -266,13 +284,19 @@ There are no open behavior questions for v0.1.
 
 - The config is trusted input; it is not accepted from the network.
 - Monitored logs are read-only. The daemon never writes to them.
-- Notification bodies contain raw log lines. They may contain usernames, IP
+- Notification bodies contain log lines. They may contain usernames, IP
   addresses, paths, or other sensitive data. Templates can change the body, but
-  the default `body = "{line}"` displays the line as-is.
-- The dropped-event log also contains raw log lines. Protect it with file
-  permissions; `/var/log/log-notify.log` is often not writable by a user-session
-  service, so the service unit must grant access or configure a user-writable
-  path.
+  the default `body = "{line}"` displays the line after markup escaping and
+  control/bidi stripping. Escaping prevents link/image injection and terminal
+  control injection; it does not make the content safe to share.
+- The dropped-event log also contains raw log lines. It is created or forced to
+  mode `0600`; protect it with file permissions. `/var/log/log-notify.log` is
+  often not writable by a user-session service, so the service unit must grant
+  access or configure a user-writable path.
+- Config paths must be absolute. Existing paths are canonicalized for duplicate
+  and dropped-log collision checks; open file identities are also compared.
+- The lock uses `O_NOFOLLOW` and `$XDG_RUNTIME_DIR` must be absolute, owned by
+  the effective user, and mode `0700`.
 - No secrets belong in the config. There is no credential handling.
 - Run as the session user with the minimum read permissions needed. Do not run
   the daemon as root just to read logs; grant group read access instead.
@@ -297,13 +321,15 @@ tests deterministic. CI runs `cargo fmt --check`, `cargo clippy -- -D warnings`,
 
 ## 12. Observability
 
-- One stderr line per event: source path, summary, and outcome.
-- One stderr line per notification failure, including the D-Bus error.
-- Dropped events go to the dropped-event log with a reason.
-- `--verbose` adds tail-debug lines: open, reopen, offset reset, inode change,
-  suppressed matches, queue depth, retry attempts.
+- One stderr line when an event matches: source path, summary, urgency. It is
+  written before delivery.
+- Delivery failures and drops go to the dropped-event log with a reason.
+  Worker panic and detach-on-timeout are logged to stderr.
+- `--verbose` adds tail warnings: missing source, reopen, offset reset, inode
+  change, watch failures, and read errors. It does not currently add queue-depth
+  or retry traces.
 - Exit codes: 0 for clean shutdown and `--once` success; non-zero for config,
-  lock, and startup errors.
+  lock, startup, worker panic, and `--once` delivery failure.
 - Service managers may swallow exit codes, so stderr and the dropped-event log
   must be truthful and sufficient on their own.
 
@@ -323,12 +349,16 @@ Service lifecycle:
 
 - Startup is the normal daemon startup: validate config, acquire the lock, load
   offsets at EOF, start the worker.
-- `SIGTERM` drains the watcher and stops the worker. The systemd unit allows 5
-  seconds before a forced stop.
-- `SIGHUP` reloads the config. The systemd unit exposes this as
-  `systemctl --user reload`.
-- A crash restarts only in the user session. Config errors still exit non-zero,
-  so the unit start limit eventually stops a restart loop.
+- `SIGTERM` stops the worker with a bounded join; the systemd unit allows 5
+  seconds before a forced stop. A worker that cannot finish is detached with a
+  log line.
+- `SIGHUP` reloads transactionally. New sources are opened before the old
+  watcher is replaced; a failed reload keeps the old config and watcher. The old
+  worker drains queued events with a bounded wait.
+- systemd sets `ConditionUser=!root`; OpenRC's `start_pre` refuses UID 0. Both
+  are guards, not a substitute for installing the unit as a user service.
+- A worker panic wakes the main loop, exits non-zero, and lets the service
+  manager restart it. Config errors still hit the unit start limit.
 - The daemon never rotates logs. The service manager may own the dropped-event
   log file, but rotation and retention remain external.
 
@@ -340,7 +370,10 @@ stderr, which the service manager captures.
 ## 14. Future work
 
 - v0.2 (done): SIGHUP reload with validation; per-source `replaces_id` reuse.
-- v0.2 pending: release `v0.2.1` with review hardening and service files.
+- v0.2.1 (done): review hardening and user-session service files.
+- v0.2.2 (done): bounded retired-inode drain, transactional reload, worker
+  lifecycle, notification escaping, non-regular source rejection, and
+  identity-based dropped-log checks.
 - Downstream: FeralOS aports package and user dinit unit.
 - Not planned: durable spool, replay, or log rotation. Rotation belongs to
   `logrotate` or the service manager.

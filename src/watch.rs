@@ -68,10 +68,15 @@ impl ReloadHandle {
 }
 
 /// Per-source watch state.
+///
+/// `draining` holds a retired inode while its unread bytes are delivered.
+/// Whenever `draining` is set, the source is also in `Watcher::pending`.
 #[derive(Debug)]
 struct SourceState {
     path: PathBuf,
+    resolved: Option<PathBuf>,
     tailer: Option<Tailer>,
+    draining: Option<Tailer>,
 }
 
 /// Watches sources and turns file events into complete lines.
@@ -130,8 +135,11 @@ impl Watcher {
                 else {
                     continue;
                 };
-                let has_watch = nearest_existing_dir(&path)
-                    .is_some_and(|directory| watcher.dir_watches.contains_key(&directory));
+                let has_watch = watcher.sources.get(index).is_some_and(|source| {
+                    source_directories(source)
+                        .iter()
+                        .any(|directory| watcher.dir_watches.contains_key(directory))
+                });
                 if !has_watch {
                     return Err(TailError::CannotWatch { path });
                 }
@@ -165,6 +173,9 @@ impl Watcher {
     /// Block until a file event produces lines or shutdown is requested.
     pub fn wait(&mut self) -> Result<Wake, TailError> {
         loop {
+            if let Some(wake) = self.poll_control()? {
+                return Ok(wake);
+            }
             if !self.pending.is_empty() {
                 let pending = std::mem::take(&mut self.pending);
                 let mut lines = Vec::new();
@@ -174,9 +185,7 @@ impl Watcher {
                 if !lines.is_empty() {
                     return Ok(Wake::Lines(lines));
                 }
-                if !self.pending.is_empty() {
-                    continue;
-                }
+                return Ok(Wake::Idle);
             }
 
             let (inotify_ready, shutdown_ready, reload_ready) = self.poll()?;
@@ -239,7 +248,12 @@ impl Watcher {
                     .as_ref()
                     .map_or_else(|| directory.clone(), |name| directory.join(name));
                 for (index, source) in self.sources.iter().enumerate() {
-                    if source.path.starts_with(&changed) {
+                    let matches_path = source.path.starts_with(&changed);
+                    let matches_target = source
+                        .resolved
+                        .as_ref()
+                        .is_some_and(|resolved| resolved.starts_with(&changed));
+                    if matches_path || matches_target {
                         targets.insert(index);
                     }
                 }
@@ -253,19 +267,56 @@ impl Watcher {
                 self.reconcile_one(index, &mut lines);
             }
             if lines.is_empty() {
-                return Ok(Wake::Idle);
+                if self.pending.is_empty() {
+                    return Ok(Wake::Idle);
+                }
+                continue;
             }
             return Ok(Wake::Lines(lines));
         }
     }
 
     fn add_source(&mut self, path: &Path) -> Result<(), TailError> {
-        let tailer = open_tailer(path, self.line_cap, &mut self.warnings, true)?;
+        let tailer = open_tailer(path, self.line_cap, &mut self.warnings)?;
         self.sources.push(SourceState {
             path: path.to_path_buf(),
+            resolved: std::fs::canonicalize(path).ok(),
             tailer,
+            draining: None,
         });
         Ok(())
+    }
+
+    fn poll_control(&self) -> Result<Option<Wake>, TailError> {
+        let shutdown_fd = self.shutdown_reader.as_fd();
+        let reload_fd = self.reload_reader.as_fd();
+        let mut fds = [
+            PollFd::new(&shutdown_fd, PollFlags::IN),
+            PollFd::new(&reload_fd, PollFlags::IN),
+        ];
+        let ready = match poll(&mut fds, Some(&rustix::time::Timespec::default())) {
+            Ok(ready) => ready,
+            Err(rustix::io::Errno::INTR) => return Ok(None),
+            Err(error) => return Err(errno_error(error)),
+        };
+        if ready == 0 {
+            return Ok(None);
+        }
+        let [shutdown_poll, reload_poll] = fds;
+        if poll_failed(shutdown_poll.revents()) || poll_failed(reload_poll.revents()) {
+            return Err(TailError::Inotify {
+                source: io::Error::other("control pipe error or hangup"),
+            });
+        }
+        if shutdown_poll.revents().contains(PollFlags::IN) {
+            self.drain_shutdown()?;
+            return Ok(Some(Wake::Shutdown));
+        }
+        if reload_poll.revents().contains(PollFlags::IN) {
+            self.drain_reload()?;
+            return Ok(Some(Wake::Reload));
+        }
+        Ok(None)
     }
 
     fn poll(&self) -> Result<(bool, bool, bool), TailError> {
@@ -286,6 +337,16 @@ impl Watcher {
             return Ok((false, false, false));
         }
         let [inotify_poll, shutdown_poll, reload_poll] = fds;
+        if poll_failed(inotify_poll.revents()) {
+            return Err(TailError::Inotify {
+                source: io::Error::other("inotify poll error or hangup"),
+            });
+        }
+        if poll_failed(shutdown_poll.revents()) || poll_failed(reload_poll.revents()) {
+            return Err(TailError::Inotify {
+                source: io::Error::other("control pipe error or hangup"),
+            });
+        }
         Ok((
             inotify_poll.revents().contains(PollFlags::IN),
             shutdown_poll.revents().contains(PollFlags::IN),
@@ -302,7 +363,47 @@ impl Watcher {
     }
 
     /// Replace the source list, preserving offsets for paths that remain.
-    pub fn reconfigure(&mut self, paths: &[PathBuf], line_cap: usize) {
+    ///
+    /// New paths are opened before any state changes. A non-`NotFound` open
+    /// failure aborts the reload and leaves the old watcher intact.
+    pub fn reconfigure(&mut self, paths: &[PathBuf], line_cap: usize) -> Result<(), TailError> {
+        let mut existing_paths: HashSet<PathBuf> = HashSet::new();
+        let mut canonical_keys: HashMap<PathBuf, PathBuf> = HashMap::new();
+        for source in &self.sources {
+            if source.tailer.is_none() && source.draining.is_none() {
+                continue;
+            }
+            existing_paths.insert(source.path.clone());
+            if let Ok(canonical) = std::fs::canonicalize(&source.path) {
+                existing_paths.insert(canonical.clone());
+                canonical_keys
+                    .entry(canonical)
+                    .or_insert_with(|| source.path.clone());
+            }
+        }
+        let mut opened: HashMap<PathBuf, Option<Tailer>> = HashMap::new();
+        for path in paths {
+            let equivalent = existing_paths.contains(path)
+                || std::fs::canonicalize(path)
+                    .is_ok_and(|canonical| existing_paths.contains(&canonical));
+            if equivalent {
+                continue;
+            }
+            match Tailer::open(path, line_cap) {
+                Ok(tailer) => {
+                    opened.insert(path.clone(), Some(tailer));
+                }
+                Err(TailError::Open { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+                    self.warnings.push(format!(
+                        "source {} not found; watching nearest ancestor",
+                        path.display()
+                    ));
+                    opened.insert(path.clone(), None);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+
         let old = std::mem::take(&mut self.sources);
         let mut existing: HashMap<PathBuf, SourceState> = old
             .into_iter()
@@ -311,29 +412,50 @@ impl Watcher {
 
         let mut sources = Vec::with_capacity(paths.len());
         for path in paths {
-            if let Some(mut source) = existing.remove(path) {
+            let key = if existing.contains_key(path) {
+                Some(path.clone())
+            } else {
+                std::fs::canonicalize(path)
+                    .ok()
+                    .and_then(|canonical| canonical_keys.get(&canonical).cloned())
+            };
+            if let Some(mut source) = key.and_then(|key| existing.remove(&key)) {
+                source.path.clone_from(path);
+                source.resolved = std::fs::canonicalize(path).ok();
+                if source.tailer.is_none() && source.draining.is_none() {
+                    source.tailer = opened.remove(path).flatten();
+                }
                 if let Some(tailer) = source.tailer.as_mut() {
+                    tailer.set_line_cap(line_cap);
+                }
+                if let Some(tailer) = source.draining.as_mut() {
                     tailer.set_line_cap(line_cap);
                 }
                 sources.push(source);
             } else {
-                let tailer = open_tailer(path, line_cap, &mut self.warnings, false).unwrap_or(None);
+                let tailer = opened.remove(path).flatten();
                 sources.push(SourceState {
                     path: path.clone(),
+                    resolved: std::fs::canonicalize(path).ok(),
                     tailer,
+                    draining: None,
                 });
             }
         }
 
         self.sources = sources;
         self.line_cap = line_cap;
-        self.pending.clear();
+        self.pending = (0..self.sources.len()).collect();
 
-        let required: HashSet<PathBuf> = self
-            .sources
-            .iter()
-            .filter_map(|source| nearest_existing_dir(&source.path))
-            .collect();
+        self.prune_dir_watches();
+        for index in 0..self.sources.len() {
+            self.ensure_watch(index);
+        }
+        Ok(())
+    }
+
+    fn prune_dir_watches(&mut self) {
+        let required: HashSet<PathBuf> = self.sources.iter().flat_map(source_directories).collect();
         let stale: Vec<PathBuf> = self
             .dir_watches
             .keys()
@@ -346,39 +468,57 @@ impl Watcher {
                 let _ = self.inotify.watches().remove(watch);
             }
         }
-        for index in 0..self.sources.len() {
-            self.ensure_watch(index);
+    }
+
+    /// Identities of the files currently open for tailing or draining.
+    #[must_use]
+    pub fn source_identities(&self) -> Vec<(PathBuf, u64, u64)> {
+        let mut identities = Vec::new();
+        for source in &self.sources {
+            if let Some(tailer) = &source.tailer {
+                identities.push((source.path.clone(), tailer.dev(), tailer.ino()));
+            }
+            if let Some(tailer) = &source.draining {
+                identities.push((source.path.clone(), tailer.dev(), tailer.ino()));
+            }
         }
+        identities
     }
 
     fn ensure_watch(&mut self, index: usize) {
         let Some(source) = self.sources.get(index) else {
             return;
         };
-        let path = source.path.clone();
-        let Some(directory) = nearest_existing_dir(&path) else {
-            self.warnings
-                .push(format!("no existing ancestor for {}", path.display()));
-            return;
-        };
-        if self.dir_watches.contains_key(&directory) {
-            return;
-        }
-        match self.inotify.watches().add(&directory, directory_mask()) {
-            Ok(watch) => {
-                self.dir_watches.insert(directory, watch);
+        let directories = source_directories(source);
+        for directory in directories {
+            if self.dir_watches.contains_key(&directory) {
+                continue;
             }
-            Err(source) => {
-                self.warnings
-                    .push(format!("cannot watch {}: {source}", directory.display()));
+            match self.inotify.watches().add(&directory, directory_mask()) {
+                Ok(watch) => {
+                    self.dir_watches.insert(directory, watch);
+                }
+                Err(source) => {
+                    self.warnings
+                        .push(format!("cannot watch {}: {source}", directory.display()));
+                }
             }
         }
     }
 
-    fn set_tailer(&mut self, index: usize, tailer: Tailer) {
+    fn set_state(&mut self, index: usize, tailer: Option<Tailer>, draining: Option<Tailer>) {
         if let Some(source) = self.sources.get_mut(index) {
-            source.tailer = Some(tailer);
+            source.tailer = tailer;
+            source.draining = draining;
         }
+    }
+
+    fn refresh_resolved(&mut self, index: usize, path: &Path) {
+        if let Some(source) = self.sources.get_mut(index) {
+            source.resolved = std::fs::canonicalize(path).ok();
+        }
+        self.prune_dir_watches();
+        self.ensure_watch(index);
     }
 
     fn reconcile_one(&mut self, index: usize, lines: &mut Vec<TailedLine>) {
@@ -387,52 +527,92 @@ impl Watcher {
             return;
         };
         let path = source.path.clone();
-        let tailer = self
+        let mut tailer = self
             .sources
             .get_mut(index)
             .and_then(|source| source.tailer.take());
+        let mut draining = self
+            .sources
+            .get_mut(index)
+            .and_then(|source| source.draining.take());
         let mut warnings = Vec::new();
         let mut needs_watch = false;
+        let mut resolved_changed = false;
 
-        if let Some(mut tailer) = tailer {
+        if let Some(mut old) = draining.take() {
+            match old.read_new_lines_budget(READ_BUDGET_BYTES) {
+                Ok((found, more)) => {
+                    lines.extend(found.into_iter().map(|line| TailedLine {
+                        source: index,
+                        line,
+                    }));
+                    if more {
+                        draining = Some(old);
+                        self.pending.insert(index);
+                    } else if tailer.is_none() {
+                        let failed = open_current(&path, self.line_cap, &mut tailer, &mut warnings);
+                        needs_watch = failed;
+                        resolved_changed = !failed;
+                    }
+                }
+                Err(error) => {
+                    warnings.push(format!("{error}"));
+                    if tailer.is_none() {
+                        let failed = open_current(&path, self.line_cap, &mut tailer, &mut warnings);
+                        needs_watch = failed;
+                        resolved_changed = !failed;
+                    }
+                }
+            }
+            self.set_state(index, tailer, draining);
+            if resolved_changed {
+                self.refresh_resolved(index, &path);
+            }
+            self.warnings.extend(warnings);
+            if needs_watch {
+                self.ensure_watch(index);
+            }
+            return;
+        }
+
+        if let Some(mut current) = tailer.take() {
             match std::fs::metadata(&path) {
                 Ok(metadata) => {
-                    if metadata.dev() != tailer.dev() || metadata.ino() != tailer.ino() {
+                    if metadata.dev() != current.dev() || metadata.ino() != current.ino() {
                         warnings.push(format!(
                             "source {} replaced; draining old inode and reopening at end",
                             path.display()
                         ));
-                        match tailer.read_new_lines() {
-                            Ok(found) => {
-                                lines.extend(found.into_iter().map(|line| TailedLine {
-                                    source: index,
-                                    line,
-                                }));
-                            }
-                            Err(error) => warnings.push(format!("{error}")),
-                        }
+                        draining = Some(current);
                         match Tailer::open(&path, self.line_cap) {
-                            Ok(new_tailer) => self.set_tailer(index, new_tailer),
-                            Err(error) => warnings.push(format!("{error}")),
+                            Ok(new_tailer) => {
+                                tailer = Some(new_tailer);
+                                resolved_changed = true;
+                            }
+                            Err(error) => {
+                                warnings.push(format!("{error}"));
+                                needs_watch = true;
+                            }
                         }
+                        self.pending.insert(index);
                     } else {
-                        let fingerprint_changed = match tailer.current_fingerprint() {
-                            Ok(fingerprint) => fingerprint != tailer.fingerprint(),
+                        let fingerprint_changed = match current.current_fingerprint() {
+                            Ok(fingerprint) => fingerprint != current.fingerprint(),
                             Err(error) => {
                                 warnings.push(format!("{error}"));
                                 false
                             }
                         };
-                        if metadata.len() < tailer.offset() || fingerprint_changed {
+                        if metadata.len() < current.offset() || fingerprint_changed {
                             warnings.push(format!(
                                 "source {} shrank; resetting offset",
                                 path.display()
                             ));
-                            if let Err(error) = tailer.reset_to_start() {
+                            if let Err(error) = current.reset_to_start() {
                                 warnings.push(format!("{error}"));
                             }
                         }
-                        match tailer.read_new_lines_budget(READ_BUDGET_BYTES) {
+                        match current.read_new_lines_budget(READ_BUDGET_BYTES) {
                             Ok((found, more)) => {
                                 lines.extend(found.into_iter().map(|line| TailedLine {
                                     source: index,
@@ -441,11 +621,11 @@ impl Watcher {
                                 if more {
                                     self.pending.insert(index);
                                 }
-                                self.set_tailer(index, tailer);
+                                tailer = Some(current);
                             }
                             Err(error) => {
                                 warnings.push(format!("{error}"));
-                                self.set_tailer(index, tailer);
+                                tailer = Some(current);
                             }
                         }
                     }
@@ -455,22 +635,24 @@ impl Watcher {
                         "source {} disappeared; waiting for recreation",
                         path.display()
                     ));
+                    tailer = Some(current);
                     needs_watch = true;
                 }
                 Err(source) => {
                     warnings.push(format!("cannot stat {}: {source}", path.display()));
-                    self.set_tailer(index, tailer);
+                    tailer = Some(current);
                 }
             }
         } else if path.is_file() {
             match Tailer::open(&path, self.line_cap) {
-                Ok(tailer) => {
+                Ok(new_tailer) => {
                     warnings.push(format!(
                         "source {} appeared; opening at end",
                         path.display()
                     ));
-                    self.set_tailer(index, tailer);
+                    tailer = Some(new_tailer);
                     needs_watch = true;
+                    resolved_changed = true;
                 }
                 Err(error) => warnings.push(format!("{error}")),
             }
@@ -478,9 +660,31 @@ impl Watcher {
             needs_watch = true;
         }
 
+        self.set_state(index, tailer, draining);
+        if resolved_changed {
+            self.refresh_resolved(index, &path);
+        }
         self.warnings.extend(warnings);
         if needs_watch {
             self.ensure_watch(index);
+        }
+    }
+}
+
+fn open_current(
+    path: &Path,
+    line_cap: usize,
+    tailer: &mut Option<Tailer>,
+    warnings: &mut Vec<String>,
+) -> bool {
+    match Tailer::open(path, line_cap) {
+        Ok(new_tailer) => {
+            *tailer = Some(new_tailer);
+            false
+        }
+        Err(error) => {
+            warnings.push(format!("{error}"));
+            true
         }
     }
 }
@@ -489,7 +693,6 @@ fn open_tailer(
     path: &Path,
     line_cap: usize,
     warnings: &mut Vec<String>,
-    fatal: bool,
 ) -> Result<Option<Tailer>, TailError> {
     match Tailer::open(path, line_cap) {
         Ok(tailer) => Ok(Some(tailer)),
@@ -500,11 +703,7 @@ fn open_tailer(
             ));
             Ok(None)
         }
-        Err(error) if fatal => Err(error),
-        Err(error) => {
-            warnings.push(format!("{error}"));
-            Ok(None)
-        }
+        Err(error) => Err(error),
     }
 }
 
@@ -519,6 +718,29 @@ fn drain_pipe(fd: &OwnedFd) -> Result<(), TailError> {
     }
 }
 
+fn source_directories(source: &SourceState) -> Vec<PathBuf> {
+    let mut directories = Vec::new();
+    if let Some(directory) = nearest_existing_dir(&source.path) {
+        let directory = canonical_directory(directory);
+        if !directories.contains(&directory) {
+            directories.push(directory);
+        }
+    }
+    if let Some(resolved) = &source.resolved
+        && let Some(directory) = nearest_existing_dir(resolved)
+    {
+        let directory = canonical_directory(directory);
+        if !directories.contains(&directory) {
+            directories.push(directory);
+        }
+    }
+    directories
+}
+
+fn canonical_directory(directory: PathBuf) -> PathBuf {
+    std::fs::canonicalize(&directory).unwrap_or(directory)
+}
+
 fn nearest_existing_dir(path: &Path) -> Option<PathBuf> {
     let mut current = path.parent();
     while let Some(directory) = current {
@@ -528,6 +750,10 @@ fn nearest_existing_dir(path: &Path) -> Option<PathBuf> {
         current = directory.parent();
     }
     None
+}
+
+fn poll_failed(flags: PollFlags) -> bool {
+    flags.intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL)
 }
 
 fn directory_mask() -> WatchMask {

@@ -9,8 +9,8 @@ D-Bus `org.freedesktop.Notifications` via zbus 6.6. TOML config, Rust `regex`
 patterns. Main loop never calls D-Bus; a bounded queue and a dedicated notifier
 worker isolate delivery.
 
-**State:** v0.2.0 released (2026-11-30); post-release review hardening on
-`main`; `v0.2.1` pending. Canonical work list: `tasks/todo.md`.
+**State:** v0.2.2 released (2026-12-01); review hardening is on `main`.
+Canonical work list: `tasks/todo.md`.
 
 ## Project Structure
 
@@ -19,7 +19,8 @@ src/                 Rust implementation
 src/main.rs          CLI parsing and exit code
 src/runtime.rs       startup, config state, reload, dispatch, worker lifecycle
 src/config.rs        TOML parse and validation, regex compilation
-src/tail.rs          inotify tailer: offsets, partial lines, shrink reset
+src/tail.rs          file offsets, partial lines, shrink reset, fingerprints
+src/watch.rs         inotify watches, ancestor/symlink resolution, rotation drain
 src/notify/          notification queue, worker, dropped log, zbus backend
 src/cooldown.rs      per-source rate limiting
 tests/               smoke, pattern, tail, cooldown, config tests
@@ -73,6 +74,14 @@ log-notify [--config PATH] [--dry-run] [--once] [--verbose] [--version]
 - Every notification failure is logged truthfully; never retry-spam.
 - Main loop never blocks on D-Bus. Per-source queues are bounded (`10` default,
   `100` max); overflow and terminal delivery failures go to the dropped-event log.
+- Rotation drains the old inode in bounded batches; the new file opens
+  immediately. A missing source keeps its fd and drains on recreation.
+- Notification text is untrusted: escape markup and strip control/bidi
+  characters at the D-Bus and terminal boundaries.
+- Reload is transactional: new sources are opened first; failure keeps the old
+  watcher, config, and worker. Worker joins are bounded; panic wakes shutdown.
+- Config paths must be absolute; sources must be regular files; duplicate and
+  dropped-log aliases are rejected by normalized path and open identity.
 - Unit tests cover config, pattern substitution, tail/rotation, cooldown, queue
   overflow, retry, and dropped-event logging.
 - No notification daemon in tests: use a notifier trait or `--dry-run`.

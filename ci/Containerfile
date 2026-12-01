@@ -1,32 +1,61 @@
-# log-notify CI image (Alpine 3.24, musl). Build, tests, static analysis, docs,
-# and release packaging all run here. The host never runs the toolchain.
+# log-notify CI image (Alpine 3.24 stable, musl). Build, tests, static
+# analysis, docs, and release packaging all run here. The host never runs the
+# toolchain.
 #
 #   podman build -t log-notify-ci:ci -f ci/Containerfile .
 #   podman run --rm --network=host -v "$PWD:/work" -w /work \
 #     -e CARGO_HOME=/work/artifacts/cargo-home log-notify-ci:ci sh scripts/verify.sh
-FROM alpine:3.24
+#
+# Alpine 3.24 is pinned by digest. Every top-level package is pinned to the
+# stable-branch version; @edge is not used. cargo-machete and gitleaks are
+# installed from pinned upstream releases because Alpine stable does not ship
+# them.
+FROM alpine:3.24@sha256:c26612752c78b18faacd63c7d50f4592c2e7b0f25e0e20e82bd74e465c57ab0d
 
 RUN apk add --no-cache \
-    bash binutils ca-certificates curl git nodejs npm tar \
-    build-base openssl-dev pkgconf \
-    rustup \
-    cargo-deny cargo-audit cargo-cyclonedx \
-    typos taplo zizmor actionlint shellcheck shfmt editorconfig-checker \
+    bash=5.3.9-r1 \
+    binutils=2.45.1-r1 \
+    ca-certificates=20261020-r0 \
+    curl=8.23.0-r0 \
+    git=2.54.1-r0 \
+    nodejs=24.22.3-r0 \
+    npm=11.12.1-r0 \
+    tar=1.35-r5 \
+    build-base=0.5-r4 \
+    openssl-dev=3.5.9-r2 \
+    pkgconf=2.5.1-r0 \
+    rustup=1.29.3-r0 \
+    cargo-deny=0.18.6-r1 \
+    cargo-audit=0.22.1-r0 \
+    cargo-cyclonedx=0.5.9-r0 \
+    typos=1.47.1-r0 \
+    taplo=0.10.0-r0 \
+    zizmor=1.25.2-r0 \
+    actionlint=1.7.12-r3 \
+    shellcheck=0.11.0-r1 \
+    shfmt=3.13.1-r3 \
+    editorconfig-checker=3.0.3-r16 \
     && rm -rf /var/cache/apk/*
 
-# edge/testing is tagged explicitly so it cannot silently upgrade unrelated
-# 3.24 packages.
-RUN echo "@edge https://dl-cdn.alpinelinux.org/alpine/edge/testing" >> /etc/apk/repositories
-
-RUN apk add --no-cache \
-    cargo-geiger@edge cargo-machete@edge gitleaks@edge \
-    && rm -rf /var/cache/apk/*
-
-# Pinned toolchain, same as rust-toolchain.toml.
+# Pinned toolchain, same as rust-toolchain.toml. Keep the shared toolchain
+# readable by the non-root runtime user.
+ENV RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    PATH=/usr/local/cargo/bin:${PATH}
 RUN rustup-init -y --no-modify-path --profile minimal \
-    --default-toolchain 1.99.1 -c clippy -c rustfmt
+    --default-toolchain 1.99.1 -c clippy -c rustfmt \
+    && chmod -R a+rX /usr/local/rustup /usr/local/cargo
 
-ENV PATH="/root/.cargo/bin:${PATH}"
+# Alpine stable does not package these tools. Pin the exact crates.io releases.
+RUN cargo install cargo-machete --version 0.10.1 --locked \
+    && rm -rf /usr/local/cargo/registry /usr/local/cargo/git
+
+# Alpine stable does not package gitleaks. Verify the pinned release tarball.
+RUN curl -fsSL -o /tmp/gitleaks.tar.gz \
+      https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
+    && echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  /tmp/gitleaks.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/gitleaks.tar.gz -C /usr/local/bin gitleaks \
+    && rm -f /tmp/gitleaks.tar.gz
 
 # Pinned npm tools: clone detection and docs lint.
 RUN npm install -g jscpd@4.3.0 markdownlint-cli2@0.24.0 \
@@ -34,3 +63,7 @@ RUN npm install -g jscpd@4.3.0 markdownlint-cli2@0.24.0 \
 
 # Keep build output inside the mounted workspace.
 ENV CARGO_TARGET_DIR=/work/artifacts/target
+
+# Runtime user. The workspace is mounted with this UID/GID by the caller.
+RUN addgroup -g 1001 ci && adduser -D -u 1001 -G ci ci
+USER 1001:1001

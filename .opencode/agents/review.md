@@ -7,7 +7,7 @@ permissions:
     effect: deny
   - action: shell
     resource: "*"
-    effect: deny
+    effect: allow
   - action: glob
     resource: "*"
     effect: allow

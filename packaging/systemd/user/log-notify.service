@@ -4,6 +4,7 @@ Documentation=https://github.com/skea999/log-notify
 # Session bus must be reachable: notifications use org.freedesktop.Notifications.
 After=dbus.socket dbus.service
 Wants=dbus.socket
+ConditionUser=!root
 StartLimitIntervalSec=60
 StartLimitBurst=5
 

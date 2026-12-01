@@ -82,7 +82,10 @@ jobs:
 
       - name: Verify — build, tests, static, docs, release binary
         run: |
-          docker run --rm --network=host -v "$PWD:/work" -w /work \
+          docker run --rm --network=host --user "$(id -u):$(id -g)" \
+            --read-only --tmpfs /tmp:rw,exec \
+            --cap-drop=ALL --security-opt=no-new-privileges \
+            -v "$PWD:/work" -w /work \
             -e CARGO_HOME=/work/artifacts/cargo-home \
             -e RUST_MIN_STACK=16777216 \
             -e "LOG_NOTIFY_RUN_DIR=/work/$RUN_DIR" \
@@ -91,7 +94,10 @@ jobs:
       - name: Build the release package (tag)
         if: github.ref_type == 'tag'
         run: |
-          docker run --rm --network=host -v "$PWD:/work" -w /work \
+          docker run --rm --network=host --user "$(id -u):$(id -g)" \
+            --read-only --tmpfs /tmp:rw,exec \
+            --cap-drop=ALL --security-opt=no-new-privileges \
+            -v "$PWD:/work" -w /work \
             -e CARGO_HOME=/work/artifacts/cargo-home \
             -e "LOG_NOTIFY_RUN_DIR=/work/$RUN_DIR" \
             log-notify-ci:ci sh scripts/package-release.sh --release \

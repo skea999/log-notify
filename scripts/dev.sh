@@ -21,8 +21,19 @@ CARGO_HOME_DIR=${CARGO_HOME:-/work/artifacts/cargo-home}
 run_ci() {
   set -- "$CI_IMAGE" "$@"
   [ -z "${RUN_IN:-}" ] || set -- -e "LOG_NOTIFY_RUN_DIR=/work/$RUN_IN" "$@"
-  "$RUNTIME" run --rm --network=host -v "$ROOT:/work" -w /work \
-    -e "CARGO_HOME=$CARGO_HOME_DIR" -e RUST_MIN_STACK=16777216 "$@"
+  if [ "$RUNTIME" = "podman" ]; then
+    "$RUNTIME" run --rm --network=host --userns=keep-id:uid=1001,gid=1001 \
+      --user 1001:1001 --read-only --tmpfs /tmp:rw,exec \
+      --cap-drop=ALL --security-opt=no-new-privileges \
+      -v "$ROOT:/work" -w /work \
+      -e "CARGO_HOME=$CARGO_HOME_DIR" -e RUST_MIN_STACK=16777216 "$@"
+  else
+    "$RUNTIME" run --rm --network=host "--user=$(id -u):$(id -g)" \
+      --read-only --tmpfs /tmp:rw,exec \
+      --cap-drop=ALL --security-opt=no-new-privileges \
+      -v "$ROOT:/work" -w /work \
+      -e "CARGO_HOME=$CARGO_HOME_DIR" -e RUST_MIN_STACK=16777216 "$@"
+  fi
 }
 
 # open_run_dir: create (and prune) the run directory, print its repo-relative

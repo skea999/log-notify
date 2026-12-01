@@ -5,13 +5,17 @@ mod common;
 
 use std::collections::VecDeque;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::TestDir;
 use log_notify::config::Urgency;
-use log_notify::notify::{DroppedLog, EventQueue, NotificationEvent, NotifyError, Sleep, Worker};
+use log_notify::notify::{
+    DroppedLog, EventQueue, NotificationEvent, Notifier, NotifyError, Sleep, Worker, deliver_event,
+};
 
 type Calls = Arc<Mutex<Vec<(usize, u32)>>>;
 
@@ -33,7 +37,7 @@ impl FakeNotifier {
     }
 }
 
-impl log_notify::notify::Notifier for FakeNotifier {
+impl Notifier for FakeNotifier {
     fn notify(&mut self, event: &NotificationEvent, replaces_id: u32) -> Result<u32, NotifyError> {
         self.calls.lock().unwrap().push((event.source, replaces_id));
         self.results.pop_front().unwrap_or(Ok(0))
@@ -113,6 +117,8 @@ fn spawn_worker(dir: &TestDir, results: Vec<Result<u32, NotifyError>>) -> Worker
         Box::new(notifier),
         dropped,
         Arc::new(sleeper),
+        None,
+        Arc::new(AtomicBool::new(false)),
     );
     (queue, worker, calls, sleeps, path)
 }
@@ -288,4 +294,149 @@ fn worker_shutdown_without_events_is_immediate() {
     assert_eq!(calls.lock().unwrap().len(), 0);
     assert!(read_log(&path).is_empty());
     assert!(queue.is_empty());
+}
+
+#[test]
+fn cancelled_delivery_does_not_call_the_notifier() {
+    let dir = TestDir::new("notify");
+    let (dropped, path) = dropped_log(&dir);
+    let (mut notifier, calls) = FakeNotifier::new(vec![Ok(1)]);
+    let (sleeper, sleeps) = FakeSleep::new();
+    let stopped = AtomicBool::new(true);
+    let result = deliver_event(
+        &mut notifier,
+        &dropped,
+        &sleeper,
+        event(0, "hello"),
+        0,
+        &stopped,
+    );
+    assert!(result.is_none());
+    assert!(calls.lock().unwrap().is_empty());
+    assert!(sleeps.lock().unwrap().is_empty());
+    assert!(read_log(&path).contains("shutdown"));
+}
+
+#[test]
+fn retry_resets_the_replacement_id() {
+    let dir = TestDir::new("notify");
+    let (dropped, _path) = dropped_log(&dir);
+    let (mut notifier, calls) = FakeNotifier::new(vec![
+        Err(NotifyError::Transient("temporary".to_owned())),
+        Ok(9),
+    ]);
+    let (sleeper, sleeps) = FakeSleep::new();
+    let stopped = AtomicBool::new(false);
+    let result = deliver_event(
+        &mut notifier,
+        &dropped,
+        &sleeper,
+        event(0, "hello"),
+        42,
+        &stopped,
+    );
+    assert_eq!(result, Some(9));
+    assert_eq!(*calls.lock().unwrap(), vec![(0, 42), (0, 0)]);
+    assert_eq!(*sleeps.lock().unwrap(), vec![Duration::from_secs(1)]);
+}
+
+struct PanicNotifier;
+
+impl Notifier for PanicNotifier {
+    fn notify(
+        &mut self,
+        _event: &NotificationEvent,
+        _replaces_id: u32,
+    ) -> Result<u32, NotifyError> {
+        panic!("notifier panic");
+    }
+}
+
+fn spawn_panic_worker(
+    dir: &TestDir,
+    wake: Option<log_notify::watch::ShutdownHandle>,
+) -> (Arc<EventQueue>, Worker, Arc<AtomicBool>) {
+    let (dropped, _path) = dropped_log(dir);
+    let queue = Arc::new(EventQueue::new(vec![4], Arc::clone(&dropped)));
+    let panicked = Arc::new(AtomicBool::new(false));
+    let worker = Worker::spawn(
+        Arc::clone(&queue),
+        Box::new(PanicNotifier),
+        dropped,
+        Arc::new(FakeSleep::new().0),
+        wake,
+        Arc::clone(&panicked),
+    );
+    (queue, worker, panicked)
+}
+
+#[test]
+fn worker_panic_sets_the_flag_and_stops() {
+    let dir = TestDir::new("notify");
+    let (queue, mut worker, panicked) = spawn_panic_worker(&dir, None);
+    queue.push(event(0, "hello"));
+    worker.drain();
+    assert!(worker.has_panicked());
+    assert!(panicked.load(std::sync::atomic::Ordering::Acquire));
+}
+
+#[test]
+fn worker_panic_wakes_the_watcher() {
+    let dir = TestDir::new("notify");
+    let mut watcher = log_notify::watch::Watcher::new(&[], 8192).expect("watcher");
+    let (queue, mut worker, panicked) = spawn_panic_worker(&dir, Some(watcher.shutdown_handle()));
+    queue.push(event(0, "hello"));
+    worker.drain();
+    assert!(panicked.load(std::sync::atomic::Ordering::Acquire));
+    assert_eq!(
+        watcher.wait().expect("panic wake"),
+        log_notify::watch::Wake::Shutdown
+    );
+}
+
+#[test]
+fn dropped_log_rejects_fifo_without_blocking() {
+    let dir = TestDir::new("notify");
+    let path = dir.file("dropped.fifo");
+    common::make_fifo(&path);
+
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = DroppedLog::open(&path);
+        let _ = sender.send(());
+    });
+    receiver
+        .recv_timeout(Duration::from_secs(2))
+        .expect("dropped FIFO open must not block");
+}
+
+#[test]
+fn dropped_log_forces_owner_only_mode() {
+    let dir = TestDir::new("notify");
+    let path = dir.file("dropped.log");
+    fs::write(&path, b"").expect("create dropped log");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("chmod 0644");
+    let _dropped = DroppedLog::open(&path).secure();
+    let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+}
+
+#[test]
+fn dropped_log_rejects_symlink() {
+    let dir = TestDir::new("notify");
+    let target = dir.file("target.log");
+    fs::write(&target, b"").expect("create target");
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).expect("chmod 0644");
+    let link = dir.file("dropped.log");
+    std::os::unix::fs::symlink(&target, &link).expect("symlink dropped log");
+
+    let dropped = DroppedLog::open(&link);
+    assert!(dropped.identity().is_none());
+    let mode = fs::metadata(&target)
+        .expect("metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o644);
+    assert_eq!(fs::read(&target).expect("target content").len(), 0);
 }

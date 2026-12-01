@@ -1,14 +1,20 @@
 //! Notification worker and retry policy.
 
 use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::dropped::DroppedLog;
 use super::queue::EventQueue;
 use super::types::{DropReason, DroppedEvent, NotificationEvent, Notifier, NotifyError};
+use crate::watch::ShutdownHandle;
+
+/// How long shutdown/reload waits for the worker before detaching it.
+const JOIN_TIMEOUT: Duration = Duration::from_secs(2);
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Retry delays after a transient D-Bus failure.
 pub const RETRY_DELAYS: [Duration; 3] = [
@@ -21,6 +27,13 @@ pub const RETRY_DELAYS: [Duration; 3] = [
 pub trait Sleep: Send + Sync {
     /// Sleep for the requested duration.
     fn sleep(&self, duration: Duration);
+
+    /// Sleep unless cancellation is requested. Test sleepers keep one call.
+    fn sleep_cancellable(&self, duration: Duration, stopped: &AtomicBool) {
+        if !stopped.load(Ordering::Acquire) {
+            self.sleep(duration);
+        }
+    }
 }
 
 /// Real sleeper used by the daemon.
@@ -31,6 +44,17 @@ impl Sleep for SystemSleep {
     fn sleep(&self, duration: Duration) {
         thread::sleep(duration);
     }
+
+    fn sleep_cancellable(&self, duration: Duration, stopped: &AtomicBool) {
+        let deadline = Instant::now() + duration;
+        while !stopped.load(Ordering::Acquire) {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            thread::sleep((deadline - now).min(Duration::from_millis(50)));
+        }
+    }
 }
 
 /// Notifier worker handle.
@@ -38,6 +62,7 @@ impl Sleep for SystemSleep {
 pub struct Worker {
     queue: Arc<EventQueue>,
     handle: Option<JoinHandle<()>>,
+    panicked: Arc<AtomicBool>,
 }
 
 impl Worker {
@@ -47,40 +72,73 @@ impl Worker {
         notifier: Box<dyn Notifier>,
         dropped: Arc<DroppedLog>,
         sleeper: Arc<dyn Sleep>,
+        panic_wake: Option<ShutdownHandle>,
+        panicked: Arc<AtomicBool>,
     ) -> Self {
         let worker_queue = Arc::clone(&queue);
+        let panic_queue = Arc::clone(&queue);
         let stopped = queue.stop_token();
+        let panic_flag = Arc::clone(&panicked);
         let handle = thread::spawn(move || {
-            run_worker(
-                worker_queue.as_ref(),
-                notifier,
-                dropped.as_ref(),
-                sleeper.as_ref(),
-                stopped.as_ref(),
-            );
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                run_worker(
+                    worker_queue.as_ref(),
+                    notifier,
+                    dropped.as_ref(),
+                    sleeper.as_ref(),
+                    stopped.as_ref(),
+                );
+            }));
+            if result.is_err() {
+                panic_flag.store(true, Ordering::Release);
+                eprintln!("log-notify: notifier worker panicked");
+                panic_queue.stop();
+                if let Some(wake) = panic_wake {
+                    wake.trigger();
+                }
+            }
         });
         Self {
             queue,
             handle: Some(handle),
+            panicked,
         }
+    }
+
+    /// Whether the worker thread panicked.
+    #[must_use]
+    pub fn has_panicked(&self) -> bool {
+        self.panicked.load(Ordering::Acquire)
     }
 
     /// Stop accepting events, drain queued events, and join the worker.
     pub fn drain(&mut self) {
         self.queue.shutdown();
-        self.join();
+        self.join(DRAIN_TIMEOUT);
     }
 
     /// Stop immediately, discard queued events, and join the worker.
     pub fn stop(&mut self) {
         self.queue.stop();
-        self.join();
+        self.join(JOIN_TIMEOUT);
     }
 
-    fn join(&mut self) {
-        if let Some(handle) = self.handle.take()
-            && handle.join().is_err()
-        {
+    fn join(&mut self, timeout: Duration) {
+        let Some(handle) = self.handle.take() else {
+            return;
+        };
+        let deadline = Instant::now() + timeout;
+        while !handle.is_finished() {
+            if Instant::now() >= deadline {
+                eprintln!(
+                    "log-notify: notifier worker did not stop within {}s; cancelling",
+                    timeout.as_secs()
+                );
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        if handle.join().is_err() {
             eprintln!("log-notify: notifier worker panicked");
             self.queue.stop();
         }
@@ -174,7 +232,7 @@ pub fn deliver_event(
                     return None;
                 };
                 current_id = 0;
-                sleeper.sleep(*delay);
+                sleeper.sleep_cancellable(*delay, stopped);
                 retry += 1;
             }
         }

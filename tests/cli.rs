@@ -5,6 +5,7 @@ mod common;
 
 use std::fs;
 use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -12,11 +13,16 @@ use std::time::{Duration, Instant};
 use common::{TestDir, append};
 use rustix::process::{Pid, Signal, kill_process};
 
-fn config_for(dir: &TestDir, pattern: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+fn config_with(
+    dir: &TestDir,
+    pattern: &str,
+    summary: &str,
+    dropped: &std::path::Path,
+) -> (std::path::PathBuf, std::path::PathBuf) {
     let log = dir.file("app.log");
     fs::write(&log, b"").expect("create log");
     let config = dir.file("log-notify.toml");
-    let dropped = dir.file("dropped.log");
+    let summary = summary.replace('\\', "\\\\").replace('\n', "\\n");
     let text = format!(
         r#"
 [general]
@@ -26,16 +32,33 @@ dropped_log = "{}"
 [[source]]
 path = "{}"
 pattern = "{}"
-summary = "found"
+summary = "{}"
 body = "{{line}}"
 urgency = "critical"
 "#,
         dropped.display(),
         log.display(),
-        pattern
+        pattern,
+        summary
     );
     fs::write(&config, text).expect("write config");
     (config, log)
+}
+
+fn config_for(dir: &TestDir, pattern: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let dropped = dir.file("dropped.log");
+    config_with(dir, pattern, "found", &dropped)
+}
+
+fn run_dry_once(
+    dir: &TestDir,
+    config: &std::path::Path,
+    log: &std::path::Path,
+) -> (ExitStatus, String, String) {
+    let child = spawn_notify(dir, config, &["--dry-run", "--once"]);
+    thread::sleep(Duration::from_millis(750));
+    append(log, b"FOUND\n");
+    wait_with_timeout(child, Duration::from_secs(10))
 }
 
 fn wait_with_timeout(mut child: Child, timeout: Duration) -> (ExitStatus, String, String) {
@@ -110,49 +133,195 @@ fn reports_missing_explicit_config() {
 fn dry_run_once_prints_first_match() {
     let dir = TestDir::new("cli");
     let (config, log) = config_for(&dir, "FOUND$");
-
-    let child = spawn_notify(&dir, &config, &["--dry-run", "--once"]);
-
-    thread::sleep(Duration::from_millis(750));
-    append(&log, b"hello\nFOUND\n");
-
-    let (status, stdout, stderr) = wait_with_timeout(child, Duration::from_secs(10));
+    let (status, stdout, stderr) = run_dry_once(&dir, &config, &log);
     assert!(status.success(), "{stderr}");
     assert!(stdout.contains("found"), "{stdout}");
     assert!(stdout.contains("FOUND"), "{stdout}");
 }
 
 #[test]
+fn dry_run_once_keeps_sanitized_summary_on_one_line() {
+    let dir = TestDir::new("cli");
+    let dropped = dir.file("dropped.log");
+    let (config, log) = config_with(&dir, "FOUND$", "line one\nline two", &dropped);
+    let (status, stdout, stderr) = run_dry_once(&dir, &config, &log);
+    assert!(status.success(), "{stderr}");
+    assert_eq!(stdout.lines().count(), 1, "{stdout:?}");
+    assert!(stdout.contains("line one line two"), "{stdout:?}");
+}
+
+#[test]
+fn once_without_session_bus_fails() {
+    let dir = TestDir::new("cli");
+    let (config, log) = config_for(&dir, "FOUND$");
+    let child = {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_log-notify"));
+        command
+            .arg("--config")
+            .arg(&config)
+            .arg("--once")
+            .env("XDG_RUNTIME_DIR", dir.path())
+            .env(
+                "DBUS_SESSION_BUS_ADDRESS",
+                format!("unix:path={}", dir.file("no-bus").display()),
+            )
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command.spawn().expect("spawn binary")
+    };
+    thread::sleep(Duration::from_millis(750));
+    append(&log, b"FOUND\n");
+    let (status, _stdout, stderr) = wait_with_timeout(child, Duration::from_secs(10));
+    assert!(!status.success(), "{stderr}");
+    assert!(stderr.contains("not delivered"), "{stderr}");
+    let dropped = fs::read_to_string(dir.file("dropped.log")).expect("dropped log");
+    assert!(dropped.contains("no_service"), "{dropped}");
+}
+
+#[test]
+fn dry_run_does_not_create_the_dropped_log() {
+    let dir = TestDir::new("cli");
+    let dropped = dir.file("dropped.log");
+    let (config, log) = config_with(&dir, "FOUND$", "found", &dropped);
+    let (status, _stdout, stderr) = run_dry_once(&dir, &config, &log);
+    assert!(status.success(), "{stderr}");
+    assert!(!dropped.exists(), "dry-run must not create the dropped log");
+}
+
+#[test]
+fn dry_run_reload_does_not_create_the_dropped_log() {
+    let dir = TestDir::new("cli");
+    let first = dir.file("dropped-a.log");
+    let second = dir.file("dropped-b.log");
+    let (config, _log) = config_with(&dir, "FOUND$", "found", &first);
+    let child = spawn_notify(&dir, &config, &["--dry-run"]);
+    thread::sleep(Duration::from_millis(750));
+
+    let text = fs::read_to_string(&config).expect("read config");
+    let text = text.replace(&first.display().to_string(), &second.display().to_string());
+    fs::write(&config, text).expect("rewrite config");
+    let pid = Pid::from_child(&child);
+    kill_process(pid, Signal::HUP).expect("send SIGHUP");
+    thread::sleep(Duration::from_millis(500));
+    kill_process(pid, Signal::TERM).expect("send SIGTERM");
+    let (status, _stdout, stderr) = wait_with_timeout(child, Duration::from_secs(10));
+    assert!(status.success(), "{stderr}");
+    assert!(!first.exists(), "dry-run created the first dropped log");
+    assert!(!second.exists(), "dry-run created the reloaded dropped log");
+}
+
+#[test]
+fn relative_xdg_runtime_dir_is_rejected() {
+    let dir = TestDir::new("cli");
+    let (config, _log) = config_for(&dir, "FOUND$");
+    let output = Command::new(env!("CARGO_BIN_EXE_log-notify"))
+        .arg("--config")
+        .arg(&config)
+        .env("XDG_RUNTIME_DIR", "relative-runtime")
+        .output()
+        .expect("run binary");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("XDG_RUNTIME_DIR must be absolute"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn unsafe_xdg_runtime_dir_is_rejected() {
+    let dir = TestDir::new("cli");
+    let (config, _log) = config_for(&dir, "FOUND$");
+    let runtime = dir.file("runtime");
+    fs::create_dir(&runtime).expect("create runtime dir");
+    fs::set_permissions(&runtime, fs::Permissions::from_mode(0o777)).expect("chmod 0777");
+    let output = Command::new(env!("CARGO_BIN_EXE_log-notify"))
+        .arg("--config")
+        .arg(&config)
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .output()
+        .expect("run binary");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("unsafe runtime directory"), "{stderr}");
+}
+
+#[test]
+fn hardlink_dropped_log_alias_is_rejected() {
+    let dir = TestDir::new("cli");
+    let dropped = dir.file("dropped.log");
+    let (config, log) = config_with(&dir, "FOUND$", "found", &dropped);
+    let mode_before = fs::metadata(&log)
+        .expect("source metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    fs::hard_link(&log, &dropped).expect("hardlink dropped log");
+    let output = Command::new(env!("CARGO_BIN_EXE_log-notify"))
+        .arg("--config")
+        .arg(&config)
+        .env("XDG_RUNTIME_DIR", dir.path())
+        .output()
+        .expect("run binary");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("aliases source"), "{stderr}");
+    let mode_after = fs::metadata(&log)
+        .expect("source metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(
+        mode_after, mode_before,
+        "rejected alias changed source mode"
+    );
+}
+
+#[test]
 fn sigterm_exits_cleanly() {
     let dir = TestDir::new("cli");
     let (config, _log) = config_for(&dir, "FOUND$");
-
     let child = start_notify(&dir, &config);
-
     let pid = Pid::from_child(&child);
     kill_process(pid, Signal::TERM).expect("send SIGTERM");
-
     let (status, _stdout, stderr) = wait_with_timeout(child, Duration::from_secs(10));
     assert!(status.success(), "{stderr}");
+}
+
+fn start_once(dir: &TestDir, pattern: &str) -> (Child, std::path::PathBuf, std::path::PathBuf) {
+    let (config, log) = config_for(dir, pattern);
+    let child = spawn_notify(dir, &config, &["--dry-run", "--once"]);
+    thread::sleep(Duration::from_millis(750));
+    (child, config, log)
 }
 
 #[test]
 fn sighup_reloads_config() {
     let dir = TestDir::new("cli");
-    let (config, log) = config_for(&dir, "OLD$");
-    let child = spawn_notify(&dir, &config, &["--dry-run", "--once"]);
-
-    thread::sleep(Duration::from_millis(750));
+    let (child, config, log) = start_once(&dir, "OLD$");
     let text = fs::read_to_string(&config).expect("read config");
     fs::write(&config, text.replace("OLD$", "NEW$")).expect("rewrite config");
     let pid = Pid::from_child(&child);
     kill_process(pid, Signal::HUP).expect("send SIGHUP");
     thread::sleep(Duration::from_millis(500));
     append(&log, b"NEW\n");
-
     let (status, stdout, stderr) = wait_with_timeout(child, Duration::from_secs(10));
     assert!(status.success(), "{stderr}");
     assert!(stdout.contains("NEW"), "{stdout}");
+}
+
+#[test]
+fn invalid_sighup_reload_keeps_the_old_config() {
+    let dir = TestDir::new("cli");
+    let (child, config, log) = start_once(&dir, "OLD$");
+    fs::write(&config, b"this is not toml").expect("corrupt config");
+    let pid = Pid::from_child(&child);
+    kill_process(pid, Signal::HUP).expect("send SIGHUP");
+    thread::sleep(Duration::from_millis(500));
+    append(&log, b"OLD\n");
+    let (status, stdout, stderr) = wait_with_timeout(child, Duration::from_secs(10));
+    assert!(status.success(), "{stderr}");
+    assert!(stdout.contains("OLD"), "{stdout}");
 }
 
 #[test]

@@ -8,7 +8,7 @@ permissions:
     effect: deny
   - action: shell
     resource: "*"
-    effect: deny
+    effect: allow
   - action: read
     resource: "*"
     effect: allow

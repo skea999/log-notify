@@ -12,5 +12,7 @@
 | [0008](0008-bounded-notification-queue.md) | Bounded in-memory notification queue | Accepted |
 | [0009](0009-sighup-reload.md) | SIGHUP config reload in v0.2 | Accepted |
 | [0010](0010-per-source-replaces-id.md) | Per-source `replaces_id` reuse | Accepted |
+| [0011](0011-untrusted-notification-text.md) | Treat notification text as untrusted | Accepted |
+| [0012](0012-bounded-rotation-drain.md) | Bounded retired-inode drain and transactional reload | Accepted |
 
 Accepted ADRs are superseded, not deleted.

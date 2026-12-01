@@ -4,6 +4,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -29,6 +30,7 @@ impl TestDir {
         );
         let path = base.join(id);
         fs::create_dir_all(&path).expect("create test dir");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("set test dir mode");
         Self { path }
     }
 
@@ -55,6 +57,15 @@ pub(crate) fn append(path: &Path, data: &[u8]) {
         .open(path)
         .expect("open for append");
     file.write_all(data).expect("append data");
+}
+
+/// Create a FIFO for non-regular-source tests.
+pub(crate) fn make_fifo(path: &Path) {
+    let status = std::process::Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .expect("mkfifo");
+    assert!(status.success());
 }
 
 /// Build a complete line expected by tail tests.

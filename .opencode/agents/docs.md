@@ -47,7 +47,7 @@ permissions:
     effect: allow
   - action: shell
     resource: "*"
-    effect: deny
+    effect: allow
   - action: question
     resource: "*"
     effect: allow

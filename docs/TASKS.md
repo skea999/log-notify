@@ -1,6 +1,6 @@
 # Tasks — log-notify
 
-**Milestone**: v0.2.1 released 2026-12-01
+**Milestone**: v0.2.2 released 2026-12-01
 **Updated**: 2026-11-30
 
 Canonical task list: [`tasks/todo.md`](../tasks/todo.md).
@@ -43,6 +43,14 @@ See [`tasks/v0.2.md`](../tasks/v0.2.md). SIGHUP reload and per-source
 
 None.
 
+## Done after v0.2.1
+
+- `v0.2.2` review hardening: bounded drain, transactional reload, worker
+  lifecycle, notification sanitization, non-regular sources, path identity,
+  symlink watches, and regression tests.
+- CI image pinned to Alpine 3.24 stable with a non-root runtime user; no
+  `@edge` packages.
+
 ## Done after v0.2.0
 
 - User-session service files for systemd, dinit, and OpenRC under `packaging/`.
@@ -61,6 +69,8 @@ None.
 |-------|--------|------------|
 | Session-memory scripts fail on this host with Nix libc relocation errors | Open | Use context-mode `ctx_*` tools and `state/session-state.json` |
 | `/var/log/log-notify.log` may not be writable by a user service | Open | Daemon warns once and falls back to stderr; service unit can grant access or set `general.dropped_log` |
+| Notification markup is always escaped, not capability-negotiated | Deferred | ADR-0011; plain-text daemons may show `&lt;` instead of `<` |
+| Reload drain can overlap an in-flight delivery | Accepted | ADR-0012; duplicate notification may replace an update |
 
 ---
 

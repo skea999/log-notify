@@ -119,7 +119,8 @@ journalctl --user -u log-notify.service
 ```
 
 The unit starts with `default.target`, restarts on failure, and reloads on
-`SIGHUP` through `systemctl --user reload log-notify.service`.
+`SIGHUP` through `systemctl --user reload log-notify.service`. It also sets
+`ConditionUser=!root`, so starting it as root skips the unit.
 
 To use a user-only config, add a drop-in:
 
@@ -167,7 +168,7 @@ rc-service --user log-notify start
 
 A per-user copy can live in
 `${XDG_CONFIG_HOME:-$HOME/.config}/rc/init.d/log-notify` instead. The script
-depends on the user `dbus` service and logs stderr to
+depends on the user `dbus` service, refuses a root start, and logs stderr to
 `${XDG_STATE_HOME:-$HOME/.local/state}/log-notify/service.log`.
 
 This is not `/etc/init.d/log-notify`. A root OpenRC service has no access to the
@@ -183,8 +184,11 @@ user service, point the dropped-event log at a writable absolute path:
 dropped_log = "/home/alice/.local/state/log-notify/dropped.log"
 ```
 
-Create the parent directory first. If the file cannot be opened, the daemon
-warns once and writes dropped events to stderr; tailing continues.
+Create the parent directory first. The dropped log is created or changed to
+mode `0600`; if the mode cannot be changed, the daemon warns and falls back to
+stderr. Non-regular files and symlinks are rejected. If the file cannot be
+opened, the daemon warns once and writes dropped events to stderr; tailing
+continues.
 
 Log rotation belongs to `logrotate` or the service manager. `log-notify` only
 appends to the dropped-event log and reacts to external rotation of monitored

@@ -9,8 +9,8 @@ desktop notifications.
 security control: it reads logs, reports matches, and keeps running when the
 desktop notification service is absent.
 
-**Status:** v0.2.1 released on 2026-12-01. Release assets:
-[`v0.2.1`](https://github.com/skea999/log-notify/releases/tag/v0.2.1).
+**Status:** v0.2.2 released on 2026-12-01. Release assets:
+[`v0.2.2`](https://github.com/skea999/log-notify/releases/tag/v0.2.2).
 
 ## Overview
 
@@ -218,7 +218,7 @@ cooldown_secs = 30
 
 | Field | Required | Default | Description |
 |-------|----------|---------|-------------|
-| `path` | yes | — | Log file to tail. |
+| `path` | yes | — | Absolute path to a regular log file. Non-regular files are rejected at startup. |
 | `pattern` | yes | — | Rust `regex` syntax. Compiled at startup; an invalid regex is a config error. |
 | `summary` | yes | — | Notification title. Supports `{line}` and named capture groups such as `{name}`. |
 | `body` | no | empty | Notification body. Supports the same placeholders as `summary`. |
@@ -232,7 +232,7 @@ General fields:
 | Field | Default | Description |
 |-------|---------|-------------|
 | `general.line_cap_bytes` | `8192` | Maximum bytes per line, `1..=1048576`. Longer lines are capped before matching. |
-| `general.dropped_log` | `/var/log/log-notify.log` | File for dropped events. If unwritable, the daemon logs one warning to stderr and falls back to stderr. |
+| `general.dropped_log` | `/var/log/log-notify.log` | Absolute file for dropped events. If unwritable, the daemon logs one warning to stderr and falls back to stderr. |
 
 ### Notification urgency
 
@@ -260,8 +260,12 @@ The ID resets after a delivery failure or when the source is removed.
   body, so a clipped excerpt is not mistaken for the full line.
 - **Rotation.** Log rotation is external. Use `logrotate` or the service manager;
   `log-notify` never rotates, truncates, or deletes monitored logs. It detects
-  copytruncate (shrink) and inode replacement and continues from the correct
-  position.
+  copytruncate (shrink) and inode replacement, opens the new file immediately,
+  and drains the old inode in bounded batches. Bytes still unread after the old
+  inode is closed are not replayed.
+- **Notification text.** Log-controlled text is escaped for D-Bus markup and
+  stripped of control, bidi, and terminal escape characters. Both summary and
+  body escape `&`, `<`, and `>` before delivery.
 - **Cooldown per source.** After a notification, suppress further matches from
   that source for its configured window. Default is `60` seconds in the shipped
   config; the schema default is `0`.
@@ -274,20 +278,24 @@ The ID resets after a delivery failure or when the source is removed.
   for D-Bus.
 - **Dropped events.** Written to `general.dropped_log`, default
   `/var/log/log-notify.log`, one line each. The daemon does not rotate it;
-  configure external `logrotate` for retention. If the file is not writable, the
-  daemon warns once and uses stderr.
+  configure external `logrotate` for retention. The file is mode `0600`;
+  symlinks and non-regular files are rejected. If it is not writable or cannot
+  be secured, the daemon warns once and uses stderr.
 - **No replay or persistence.** No cursor files, no unread counters, no durable
   spool. Pending in-memory events are lost on restart. The logs themselves are
   the record.
 - **Single instance.** An advisory lock at
-  `$XDG_RUNTIME_DIR/log-notify.lock`; a second instance exits with an error.
+  `$XDG_RUNTIME_DIR/log-notify.lock`; `XDG_RUNTIME_DIR` must be an absolute
+  directory owned by the user with no group/other access. A second instance
+  exits with an error.
 - **Shutdown.** SIGTERM or SIGINT closes watchers and exits 0.
 - **Config reload.** SIGHUP re-reads and validates the config. An invalid config
   keeps the old one and logs the error. Valid changes apply without a restart;
   offsets are preserved for unchanged sources.
-- **Logging.** One truthful line per event to stderr. `--verbose` adds tail-debug
-  lines. Dropped events also go to the dropped-event log. Do not rely on process
-  exit codes for outcome signaling; service managers may swallow them.
+- **Logging.** One line when an event is matched, and one line per delivery
+  failure or drop. `--verbose` adds tail-debug lines. Dropped events also go to
+  the dropped-event log. Do not rely on process exit codes for outcome
+  signaling; service managers may swallow them.
 
 ## Log rotation
 
@@ -354,8 +362,8 @@ Quality gates run inside the CI container; the host toolchain is not used:
 scripts/dev.sh image      # build log-notify-ci:ci
 scripts/dev.sh check      # fmt + clippy-driven test gate
 scripts/dev.sh static     # typos, shellcheck, shfmt, taplo, actionlint,
-                         # zizmor, gitleaks, cargo-geiger, cargo-deny,
-                         # cargo-audit, cargo-machete, jscpd, SBOM
+                         # zizmor, gitleaks, cargo-deny, cargo-audit,
+                         # cargo-machete, jscpd, SBOM
 scripts/dev.sh docs       # markdownlint-cli2
 scripts/dev.sh verify     # static + docs + static-musl release package
 ```

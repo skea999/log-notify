@@ -472,3 +472,14 @@ bus. The release tarball includes them.
 - [x] Log access documentation uses a dedicated group or per-file ACL.
 - [x] Bump `Cargo.toml`/`Cargo.lock` to `0.2.1`.
 - [x] Tag `v0.2.1`; release job builds the tarball and pins the flake.
+
+## v0.2.2 review hardening
+
+- [x] Bound retired-inode drain; retain and drain on delete/recreate.
+- [x] Transactional reload; drain the old worker; bounded joins.
+- [x] Reject non-regular sources and dropped-log FIFOs.
+- [x] Escape notification text; strip controls/bidi; sanitize stderr.
+- [x] Absolute/normalized paths; identity-based dropped-log collision.
+- [x] Symlink target watch; poll control priority; EINTR; fingerprint.
+- [x] Unit/integration tests and containerized verify.
+- [x] Tag `v0.2.2` after final review.

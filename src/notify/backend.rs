@@ -6,7 +6,7 @@ use std::time::Duration;
 use zbus::Variant;
 
 use super::types::{NotificationEvent, Notifier, NotifyError};
-use super::util::one_line;
+use super::util::{notification_text, one_line};
 
 /// Timeout for one zbus method call.
 const METHOD_TIMEOUT: Duration = Duration::from_secs(5);
@@ -19,8 +19,8 @@ impl Notifier for DryRunNotifier {
     fn notify(&mut self, event: &NotificationEvent, _replaces_id: u32) -> Result<u32, NotifyError> {
         println!(
             "[{}] {}: {}",
-            event.source_path.display(),
-            event.summary,
+            one_line(&event.source_path.to_string_lossy()),
+            one_line(&event.summary),
             one_line(&event.body)
         );
         Ok(0)
@@ -87,12 +87,14 @@ fn send(
         zbus::block_on(NotificationsProxy::new(connection)).map_err(|error| classify(&error))?;
     let mut hints = HashMap::new();
     hints.insert("urgency", Variant::U8(event.urgency.hint()));
+    let summary = notification_text(&event.summary);
+    let body = notification_text(&event.body);
     zbus::block_on(proxy.notify(
         "log-notify",
         replaces_id,
         "",
-        &event.summary,
-        &event.body,
+        &summary,
+        &body,
         &[],
         hints,
         event.urgency.expire_timeout(),

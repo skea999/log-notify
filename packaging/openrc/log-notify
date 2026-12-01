@@ -31,6 +31,10 @@ depend() {
 }
 
 start_pre() {
+  if [ "$(id -u)" -eq 0 ]; then
+    eerror "log-notify is a user-session service; do not start it as root"
+    return 1
+  fi
   mkdir -p "${output_log%/*}"
   chmod 0700 "${output_log%/*}"
 }

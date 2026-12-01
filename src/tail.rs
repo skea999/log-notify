@@ -3,9 +3,9 @@
 //! Tracks offsets, partial lines, the line cap, and file identity. Every source
 //! starts at end of file. File events and rotation attach in later tasks.
 
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom};
-use std::os::unix::fs::{FileExt, MetadataExt};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use thiserror::Error;
@@ -13,6 +13,8 @@ use thiserror::Error;
 const READ_BUFFER_BYTES: usize = 8192;
 /// Maximum bytes read from one source per `wait` cycle.
 pub const READ_BUDGET_BYTES: usize = 1_048_576;
+/// Maximum lines returned from one source per `wait` cycle.
+const MAX_LINES_PER_CYCLE: usize = 4096;
 
 /// One complete log line.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +49,12 @@ pub enum TailError {
     /// The configured line cap is invalid.
     #[error("line cap must be greater than 0")]
     InvalidLineCap,
+    /// The configured source is not a regular file.
+    #[error("source {path} is not a regular file")]
+    NotRegularFile {
+        /// Source path.
+        path: PathBuf,
+    },
     /// The inotify instance failed.
     #[error("inotify error: {source}")]
     Inotify {
@@ -85,14 +93,21 @@ impl Tailer {
         }
 
         let path_buf = path.to_path_buf();
-        let mut file = File::open(path).map_err(|source| TailError::Open {
-            path: path_buf.clone(),
-            source,
-        })?;
+        let mut file = OpenOptions::new()
+            .read(true)
+            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
+            .open(path)
+            .map_err(|source| TailError::Open {
+                path: path_buf.clone(),
+                source,
+            })?;
         let metadata = file.metadata().map_err(|source| TailError::Open {
             path: path_buf.clone(),
             source,
         })?;
+        if !metadata.is_file() {
+            return Err(TailError::NotRegularFile { path: path_buf });
+        }
         let offset = file
             .seek(SeekFrom::End(0))
             .map_err(|source| TailError::Open {
@@ -173,13 +188,18 @@ impl Tailer {
         }
 
         loop {
-            let read = self
-                .file
-                .read(&mut buffer)
-                .map_err(|source| TailError::Read {
-                    path: self.path.clone(),
-                    source,
-                })?;
+            let read = loop {
+                match self.file.read(&mut buffer) {
+                    Ok(read) => break read,
+                    Err(source) if source.kind() == io::ErrorKind::Interrupted => {}
+                    Err(source) => {
+                        return Err(TailError::Read {
+                            path: self.path.clone(),
+                            source,
+                        });
+                    }
+                }
+            };
             if read == 0 {
                 return Ok((lines, false));
             }
@@ -188,10 +208,26 @@ impl Tailer {
             for &byte in buffer.iter().take(read) {
                 self.feed(byte, &mut lines);
             }
-            if total >= budget {
+            self.refresh_empty_fingerprint()?;
+            if lines.len() >= MAX_LINES_PER_CYCLE || total >= budget {
                 return Ok((lines, true));
             }
         }
+    }
+
+    fn refresh_empty_fingerprint(&mut self) -> Result<(), TailError> {
+        if self.fingerprint_len != 0 || self.offset == 0 {
+            return Ok(());
+        }
+        let fingerprint_len = usize::try_from(self.offset.min(256)).unwrap_or(256);
+        let fingerprint =
+            file_fingerprint(&self.file, fingerprint_len).map_err(|source| TailError::Read {
+                path: self.path.clone(),
+                source,
+            })?;
+        self.fingerprint_len = fingerprint_len;
+        self.fingerprint = fingerprint;
+        Ok(())
     }
 
     /// Reset to the start of the file after a shrink (copytruncate).

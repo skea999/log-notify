@@ -1,8 +1,8 @@
 //! Single-instance advisory lock.
 
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use rustix::fs::{FlockOperation, flock};
@@ -42,6 +42,18 @@ pub enum LockError {
     /// No XDG runtime directory and no `/run/user/<uid>`.
     #[error("cannot determine a runtime directory; set XDG_RUNTIME_DIR")]
     NoRuntimeDir,
+    /// `XDG_RUNTIME_DIR` is not an absolute path.
+    #[error("XDG_RUNTIME_DIR must be absolute: {path}")]
+    RelativeRuntimeDir {
+        /// The rejected value.
+        path: PathBuf,
+    },
+    /// The runtime directory is a symlink, not owned by the user, or too open.
+    #[error("unsafe runtime directory: {path}")]
+    UnsafeRuntimeDir {
+        /// The rejected directory.
+        path: PathBuf,
+    },
 }
 
 impl Lock {
@@ -70,6 +82,7 @@ impl Lock {
             .create(true)
             .truncate(false)
             .mode(0o600)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
             .open(path)
             .map_err(|source| LockError::Io {
                 path: path.to_path_buf(),
@@ -103,13 +116,35 @@ pub fn default_lock_path() -> Result<PathBuf, LockError> {
     if let Some(directory) = std::env::var_os("XDG_RUNTIME_DIR")
         && !directory.is_empty()
     {
-        return Ok(PathBuf::from(directory).join("log-notify.lock"));
+        let directory = PathBuf::from(directory);
+        if !directory.is_absolute() {
+            return Err(LockError::RelativeRuntimeDir { path: directory });
+        }
+        validate_runtime_dir(&directory)?;
+        return Ok(directory.join("log-notify.lock"));
     }
 
     let directory = PathBuf::from(format!("/run/user/{}", rustix::process::getuid().as_raw()));
     if directory.is_dir() {
+        validate_runtime_dir(&directory)?;
         Ok(directory.join("log-notify.lock"))
     } else {
         Err(LockError::NoRuntimeDir)
     }
+}
+
+fn validate_runtime_dir(directory: &Path) -> Result<(), LockError> {
+    let metadata = fs::symlink_metadata(directory).map_err(|_| LockError::MissingDir {
+        path: directory.to_path_buf(),
+    })?;
+    if metadata.file_type().is_symlink()
+        || !metadata.is_dir()
+        || metadata.uid() != rustix::process::geteuid().as_raw()
+        || metadata.mode() & 0o077 != 0
+    {
+        return Err(LockError::UnsafeRuntimeDir {
+            path: directory.to_path_buf(),
+        });
+    }
+    Ok(())
 }

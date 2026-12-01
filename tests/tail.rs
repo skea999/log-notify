@@ -146,6 +146,10 @@ fn read_budget_returns_partial_batches() {
         let (lines, more) = tailer
             .read_new_lines_budget(1024)
             .expect("read budgeted lines");
+        if total == 0 {
+            assert!(more, "first budgeted read must report more");
+            assert!(lines.len() < 3000, "first read returned the whole file");
+        }
         total += lines.len();
         if !more {
             break;
@@ -156,13 +160,51 @@ fn read_budget_returns_partial_batches() {
 }
 
 #[test]
+fn rejects_fifo_without_blocking() {
+    let dir = TestDir::new("tail");
+    let path = dir.file("pipe.log");
+    common::make_fifo(&path);
+
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let thread_path = path;
+    std::thread::spawn(move || {
+        let result = Tailer::open(&thread_path, 8192).map(|_| ());
+        let _ = sender.send(result);
+    });
+    let result = receiver
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("FIFO open must not block");
+    assert!(matches!(result, Err(TailError::NotRegularFile { .. })));
+}
+
+#[test]
+fn rejects_directory() {
+    let dir = TestDir::new("tail");
+    let error = Tailer::open(dir.path(), 8192).expect_err("directory is not a source");
+    assert!(matches!(error, TailError::NotRegularFile { .. }));
+}
+
+#[test]
+fn detects_same_size_copytruncate_after_empty_open() {
+    let dir = TestDir::new("tail");
+    let (path, mut tailer) = open_empty(&dir, 8192);
+    append(&path, b"0123456789\n");
+    let lines = tailer.read_new_lines().expect("first line");
+    assert_eq!(lines, vec![line("0123456789", false)]);
+
+    fs::write(&path, b"abcdefghijklmnopqrs\n").expect("replace with same-or-larger content");
+    assert_ne!(
+        tailer.current_fingerprint().expect("fingerprint"),
+        tailer.fingerprint()
+    );
+}
+
+#[test]
 fn rejects_zero_line_cap() {
     let dir = TestDir::new("tail");
     let path = dir.file("app.log");
     fs::write(&path, b"").expect("create file");
-
     let err = Tailer::open(&path, 0).expect_err("zero cap");
-
     assert!(matches!(err, TailError::InvalidLineCap));
 }
 

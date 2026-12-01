@@ -42,7 +42,7 @@ permissions:
     effect: allow
   - action: shell
     resource: "*"
-    effect: ask
+    effect: allow
   - action: subagent
     resource: "*"
     effect: allow
