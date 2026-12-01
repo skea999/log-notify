@@ -1,6 +1,6 @@
 # Tasks — log-notify
 
-**Milestone**: v0.2.3 released 2026-12-01
+**Milestone**: v0.2.4 released 2026-12-01
 **Updated**: 2026-11-30
 
 Canonical task list: [`tasks/todo.md`](../tasks/todo.md).
@@ -52,6 +52,8 @@ None.
   tools missing from stable come from edge/testing only, pinned.
 - `v0.2.3` restored the full CI tool gate and added the remaining regression
   tests (126 total); tag CI `46637659467` green; flake pinned by `ad48d86`.
+- `v0.2.4` added capability negotiation, a retired-inode queue, shared
+  replacement IDs across workers, and in-flight timeout logging.
 - `v0.2.2` released 2026-12-01; tag CI `46626862977` green; flake pinned by
   `98d7c9e`.
 
@@ -73,7 +75,6 @@ None.
 |-------|--------|------------|
 | Session-memory scripts fail on this host with Nix libc relocation errors | Open | Use context-mode `ctx_*` tools and `state/session-state.json` |
 | `/var/log/log-notify.log` may not be writable by a user service | Open | Daemon warns once and falls back to stderr; service unit can grant access or set `general.dropped_log` |
-| Notification markup is always escaped, not capability-negotiated | Deferred | ADR-0011; plain-text daemons may show `&lt;` instead of `<` |
 | Reload drain can overlap an in-flight delivery | Accepted | ADR-0012; duplicate notification may replace an update |
 
 ---

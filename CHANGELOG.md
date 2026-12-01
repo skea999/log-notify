@@ -2,6 +2,19 @@
 
 All notable changes to this project are documented in this file (Keep a Changelog format, newest first). Policy: `.opencode/rules/workflow.md`.
 
+## [0.2.4] — 2026-12-01
+
+### Added
+
+- Notification capability negotiation: `GetCapabilities` caches `body-markup`; escaped body when supported, literal sanitized body when explicitly unsupported, safe escaping when unknown.
+- Retired-inode queue: up to four old inodes per source, so rapid successive rotations are drained instead of skipping an intermediate.
+- Shared delivery state across reloaded workers: one replacement-ID map and one delivery gate prevent duplicate notifications from split worker state.
+- In-flight event logging when a worker join times out; panic paths already log the event.
+
+### Tests
+
+- Shared replacement IDs across two workers, plus the 128-test suite.
+
 ## [0.2.3] — 2026-12-01
 
 ### Release

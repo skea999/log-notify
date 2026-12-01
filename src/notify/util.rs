@@ -13,6 +13,19 @@ pub(super) fn one_line(text: &str) -> String {
         .collect()
 }
 
+/// Replace unsafe display controls without changing markup characters.
+pub(super) fn notification_plain(text: &str) -> String {
+    text.chars()
+        .map(|character| {
+            if is_unsafe_control(character) {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect()
+}
+
 /// Escape notification markup and replace unsafe display controls.
 pub(super) fn notification_text(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
@@ -41,7 +54,7 @@ fn is_unsafe_control(character: char) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{notification_text, one_line};
+    use super::{notification_plain, notification_text, one_line};
 
     #[test]
     fn one_line_replaces_controls_and_bidi() {
@@ -49,6 +62,12 @@ mod tests {
             one_line("a\nb\0c\u{202E}d\u{2028}e\u{200F}f"),
             "a b c d e f"
         );
+    }
+
+    #[test]
+    fn notification_plain_keeps_markup_characters() {
+        assert_eq!(notification_plain("a < b & c > d"), "a < b & c > d");
+        assert_eq!(notification_plain("a\u{1b}[31m"), "a [31m");
     }
 
     #[test]

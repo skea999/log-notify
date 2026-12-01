@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -15,6 +15,13 @@ use crate::watch::ShutdownHandle;
 /// How long shutdown/reload waits for the worker before detaching it.
 const JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// State shared by all workers so a reload cannot split notification IDs.
+#[derive(Debug, Default)]
+pub struct DeliveryState {
+    replaces: Mutex<HashMap<usize, u32>>,
+    gate: Mutex<()>,
+}
 
 /// Retry delays after a transient D-Bus failure.
 pub const RETRY_DELAYS: [Duration; 3] = [
@@ -63,6 +70,8 @@ pub struct Worker {
     queue: Arc<EventQueue>,
     handle: Option<JoinHandle<()>>,
     panicked: Arc<AtomicBool>,
+    in_flight: Arc<Mutex<Option<NotificationEvent>>>,
+    dropped: Arc<DroppedLog>,
 }
 
 impl Worker {
@@ -72,6 +81,7 @@ impl Worker {
         notifier: Box<dyn Notifier>,
         dropped: Arc<DroppedLog>,
         sleeper: Arc<dyn Sleep>,
+        delivery: Arc<DeliveryState>,
         panic_wake: Option<ShutdownHandle>,
         panicked: Arc<AtomicBool>,
     ) -> Self {
@@ -79,6 +89,9 @@ impl Worker {
         let panic_queue = Arc::clone(&queue);
         let stopped = queue.stop_token();
         let panic_flag = Arc::clone(&panicked);
+        let in_flight = Arc::new(Mutex::new(None));
+        let worker_in_flight = Arc::clone(&in_flight);
+        let worker_dropped = Arc::clone(&dropped);
         let handle = thread::spawn(move || {
             let result = catch_unwind(AssertUnwindSafe(|| {
                 run_worker(
@@ -87,6 +100,8 @@ impl Worker {
                     dropped.as_ref(),
                     sleeper.as_ref(),
                     stopped.as_ref(),
+                    delivery.as_ref(),
+                    worker_in_flight.as_ref(),
                 );
             }));
             if result.is_err() {
@@ -102,6 +117,8 @@ impl Worker {
             queue,
             handle: Some(handle),
             panicked,
+            in_flight,
+            dropped: worker_dropped,
         }
     }
 
@@ -130,6 +147,21 @@ impl Worker {
         let deadline = Instant::now() + timeout;
         while !handle.is_finished() {
             if Instant::now() >= deadline {
+                let pending = self
+                    .in_flight
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take();
+                if let Some(event) = pending {
+                    self.dropped.log(&DroppedEvent {
+                        event,
+                        reason: DropReason::Shutdown,
+                        detail: Some(format!(
+                            "worker did not stop within {}s; delivery uncertain",
+                            timeout.as_secs()
+                        )),
+                    });
+                }
                 eprintln!(
                     "log-notify: notifier worker did not stop within {}s; cancelling",
                     timeout.as_secs()
@@ -157,15 +189,29 @@ fn run_worker(
     dropped: &DroppedLog,
     sleeper: &dyn Sleep,
     stopped: &AtomicBool,
+    delivery: &DeliveryState,
+    in_flight: &Mutex<Option<NotificationEvent>>,
 ) {
-    let mut replaces: HashMap<usize, u32> = HashMap::new();
     while let Some(event) = queue.pop() {
+        *in_flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(event.clone());
+        let _gate = delivery
+            .gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let source = event.source;
         let critical = event.urgency == crate::config::Urgency::Critical;
         let replaces_id = if critical {
             0
         } else {
-            replaces.get(&source).copied().unwrap_or(0)
+            delivery
+                .replaces
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&source)
+                .copied()
+                .unwrap_or(0)
         };
         let event_for_log = event.clone();
         let delivered = catch_unwind(AssertUnwindSafe(|| {
@@ -180,16 +226,28 @@ fn run_worker(
         }));
         match delivered {
             Ok(Some(id)) => {
+                let mut replaces = delivery
+                    .replaces
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if critical {
                     replaces.remove(&source);
                 } else if id != 0 {
                     replaces.insert(source, id);
                 }
+                drop(replaces);
             }
             Ok(None) => {
-                replaces.remove(&source);
+                delivery
+                    .replaces
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(&source);
             }
             Err(payload) => {
+                *in_flight
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
                 dropped.log(&DroppedEvent {
                     event: event_for_log,
                     reason: DropReason::NotifyFailed,
@@ -198,6 +256,9 @@ fn run_worker(
                 std::panic::resume_unwind(payload);
             }
         }
+        *in_flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 }
 

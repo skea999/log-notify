@@ -16,8 +16,8 @@ use crate::config::{self, Config};
 use crate::cooldown::CooldownSet;
 use crate::lock::Lock;
 use crate::notify::{
-    self, DroppedLog, DryRunNotifier, EventQueue, NotificationEvent, Notifier, SystemSleep, Worker,
-    ZbusNotifier, one_line,
+    self, DeliveryState, DroppedLog, DryRunNotifier, EventQueue, NotificationEvent, Notifier,
+    SystemSleep, Worker, ZbusNotifier, one_line,
 };
 use crate::watch::{ShutdownHandle, TailedLine, Wake, Watcher};
 
@@ -45,6 +45,7 @@ pub struct Runtime {
     cooldowns: CooldownSet,
     server: Option<Server>,
     panic_flag: Arc<AtomicBool>,
+    delivery: Arc<DeliveryState>,
     dry_run: DryRunNotifier,
     zbus: ZbusNotifier,
     _lock: Lock,
@@ -92,6 +93,7 @@ impl Runtime {
         };
         let cooldowns = CooldownSet::new(cooldown_secs(&config, &active));
         let panic_flag = Arc::new(AtomicBool::new(false));
+        let delivery = Arc::new(DeliveryState::default());
         let server = start_server(
             options,
             &config,
@@ -99,6 +101,7 @@ impl Runtime {
             &dropped,
             watcher.shutdown_handle(),
             Arc::clone(&panic_flag),
+            Arc::clone(&delivery),
         );
 
         Ok(Self {
@@ -112,6 +115,7 @@ impl Runtime {
             cooldowns,
             server,
             panic_flag,
+            delivery,
             dry_run: DryRunNotifier,
             zbus: ZbusNotifier::default(),
             _lock: lock,
@@ -276,6 +280,7 @@ impl Runtime {
                         &dropped,
                         self.watcher.shutdown_handle(),
                         Arc::clone(&self.panic_flag),
+                        Arc::clone(&self.delivery),
                     );
                     self.dropped = dropped;
                     self.server = new_server;
@@ -366,6 +371,7 @@ fn start_server(
     dropped: &Arc<DroppedLog>,
     shutdown: ShutdownHandle,
     panic_flag: Arc<AtomicBool>,
+    delivery: Arc<DeliveryState>,
 ) -> Option<Server> {
     if options.dry_run || options.once {
         return None;
@@ -377,6 +383,7 @@ fn start_server(
         Box::new(ZbusNotifier::default()),
         Arc::clone(dropped),
         Arc::new(SystemSleep),
+        delivery,
         Some(shutdown),
         panic_flag,
     );

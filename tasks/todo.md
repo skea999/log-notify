@@ -491,3 +491,12 @@ bus. The release tarball includes them.
 - [x] Add missing rotation, reload, panic, alias, lock, cooldown, truncation, and cancellation tests.
 - [x] Run 126 blocking tests plus full static, docs, and package verification.
 - [ ] Tag `v0.2.3` after release verification.
+
+## v0.2.4 delivery hardening
+
+- [x] Query `body-markup` and choose escaped or literal body.
+- [x] Queue up to four retired inodes per source.
+- [x] Share replacement IDs and serialize delivery across reloaded workers.
+- [x] Log an in-flight event when a worker join times out.
+- [x] Add shared-ID regression test and run 128 tests.
+- [ ] Tag `v0.2.4` after release verification.

@@ -6,7 +6,7 @@ use std::time::Duration;
 use zbus::Variant;
 
 use super::types::{NotificationEvent, Notifier, NotifyError};
-use super::util::{notification_text, one_line};
+use super::util::{notification_plain, notification_text, one_line};
 
 /// Timeout for one zbus method call.
 const METHOD_TIMEOUT: Duration = Duration::from_secs(5);
@@ -31,19 +31,23 @@ impl Notifier for DryRunNotifier {
 #[derive(Debug, Default)]
 pub struct ZbusNotifier {
     connection: Option<zbus::Connection>,
+    body_markup: Option<bool>,
 }
 
 impl Notifier for ZbusNotifier {
     fn notify(&mut self, event: &NotificationEvent, replaces_id: u32) -> Result<u32, NotifyError> {
         if self.connection.is_none() {
-            self.connection = Some(connect()?);
+            let connection = connect()?;
+            self.body_markup = query_body_markup(&connection);
+            self.connection = Some(connection);
         }
         let Some(connection) = self.connection.as_ref() else {
             return Err(NotifyError::NoService("session bus unavailable".to_owned()));
         };
-        let result = send(connection, event, replaces_id);
+        let result = send(connection, event, replaces_id, self.body_markup);
         if result.is_err() {
             self.connection = None;
+            self.body_markup = None;
         }
         result
     }
@@ -66,6 +70,8 @@ trait Notifications {
         hints: HashMap<&str, Variant<'_>>,
         expire_timeout: i32,
     ) -> zbus::Result<u32>;
+
+    fn get_capabilities(&self) -> zbus::Result<Vec<String>>;
 }
 
 fn connect() -> Result<zbus::Connection, NotifyError> {
@@ -82,13 +88,17 @@ fn send(
     connection: &zbus::Connection,
     event: &NotificationEvent,
     replaces_id: u32,
+    body_markup: Option<bool>,
 ) -> Result<u32, NotifyError> {
     let proxy =
         zbus::block_on(NotificationsProxy::new(connection)).map_err(|error| classify(&error))?;
     let mut hints = HashMap::new();
     hints.insert("urgency", Variant::U8(event.urgency.hint()));
-    let summary = notification_text(&event.summary);
-    let body = notification_text(&event.body);
+    let summary = notification_plain(&event.summary);
+    let body = match body_markup {
+        Some(false) => notification_plain(&event.body),
+        Some(true) | None => notification_text(&event.body),
+    };
     zbus::block_on(proxy.notify(
         "log-notify",
         replaces_id,
@@ -100,6 +110,16 @@ fn send(
         event.urgency.expire_timeout(),
     ))
     .map_err(|error| classify(&error))
+}
+
+fn query_body_markup(connection: &zbus::Connection) -> Option<bool> {
+    let proxy = zbus::block_on(NotificationsProxy::new(connection)).ok()?;
+    let capabilities = zbus::block_on(proxy.get_capabilities()).ok()?;
+    Some(
+        capabilities
+            .iter()
+            .any(|capability| capability == "body-markup"),
+    )
 }
 
 fn classify(error: &zbus::Error) -> NotifyError {

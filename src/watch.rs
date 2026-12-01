@@ -4,7 +4,7 @@
 //! covers missing files, copytruncate, inode replacement, and delete/recreate
 //! without a separate file watch.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::io;
 use std::os::fd::AsFd;
@@ -18,6 +18,8 @@ use rustix::fd::OwnedFd;
 use rustix::pipe::{PipeFlags, pipe_with};
 
 use crate::tail::{Line, READ_BUDGET_BYTES, TailError, Tailer};
+
+const MAX_RETIRED_INODES: usize = 4;
 
 /// One line emitted by a watched source.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,14 +71,14 @@ impl ReloadHandle {
 
 /// Per-source watch state.
 ///
-/// `draining` holds a retired inode while its unread bytes are delivered.
-/// Whenever `draining` is set, the source is also in `Watcher::pending`.
+/// `draining` holds retired inodes while their unread bytes are delivered.
+/// Whenever a retired inode is present, the source is also in `Watcher::pending`.
 #[derive(Debug)]
 struct SourceState {
     path: PathBuf,
     resolved: Option<PathBuf>,
     tailer: Option<Tailer>,
-    draining: Option<Tailer>,
+    draining: VecDeque<Tailer>,
 }
 
 /// Watches sources and turns file events into complete lines.
@@ -282,7 +284,7 @@ impl Watcher {
             path: path.to_path_buf(),
             resolved: std::fs::canonicalize(path).ok(),
             tailer,
-            draining: None,
+            draining: VecDeque::new(),
         });
         Ok(())
     }
@@ -370,7 +372,7 @@ impl Watcher {
         let mut existing_paths: HashSet<PathBuf> = HashSet::new();
         let mut canonical_keys: HashMap<PathBuf, PathBuf> = HashMap::new();
         for source in &self.sources {
-            if source.tailer.is_none() && source.draining.is_none() {
+            if source.tailer.is_none() && source.draining.is_empty() {
                 continue;
             }
             existing_paths.insert(source.path.clone());
@@ -422,13 +424,13 @@ impl Watcher {
             if let Some(mut source) = key.and_then(|key| existing.remove(&key)) {
                 source.path.clone_from(path);
                 source.resolved = std::fs::canonicalize(path).ok();
-                if source.tailer.is_none() && source.draining.is_none() {
+                if source.tailer.is_none() && source.draining.is_empty() {
                     source.tailer = opened.remove(path).flatten();
                 }
                 if let Some(tailer) = source.tailer.as_mut() {
                     tailer.set_line_cap(line_cap);
                 }
-                if let Some(tailer) = source.draining.as_mut() {
+                for tailer in &mut source.draining {
                     tailer.set_line_cap(line_cap);
                 }
                 sources.push(source);
@@ -438,7 +440,7 @@ impl Watcher {
                     path: path.clone(),
                     resolved: std::fs::canonicalize(path).ok(),
                     tailer,
-                    draining: None,
+                    draining: VecDeque::new(),
                 });
             }
         }
@@ -478,7 +480,7 @@ impl Watcher {
             if let Some(tailer) = &source.tailer {
                 identities.push((source.path.clone(), tailer.dev(), tailer.ino()));
             }
-            if let Some(tailer) = &source.draining {
+            for tailer in &source.draining {
                 identities.push((source.path.clone(), tailer.dev(), tailer.ino()));
             }
         }
@@ -506,7 +508,7 @@ impl Watcher {
         }
     }
 
-    fn set_state(&mut self, index: usize, tailer: Option<Tailer>, draining: Option<Tailer>) {
+    fn set_state(&mut self, index: usize, tailer: Option<Tailer>, draining: VecDeque<Tailer>) {
         if let Some(source) = self.sources.get_mut(index) {
             source.tailer = tailer;
             source.draining = draining;
@@ -534,12 +536,13 @@ impl Watcher {
         let mut draining = self
             .sources
             .get_mut(index)
-            .and_then(|source| source.draining.take());
+            .map(|source| std::mem::take(&mut source.draining))
+            .unwrap_or_default();
         let mut warnings = Vec::new();
         let mut needs_watch = false;
         let mut resolved_changed = false;
 
-        if let Some(mut old) = draining.take() {
+        if let Some(mut old) = draining.pop_front() {
             match old.read_new_lines_budget(READ_BUDGET_BYTES) {
                 Ok((found, more)) => {
                     lines.extend(found.into_iter().map(|line| TailedLine {
@@ -547,32 +550,11 @@ impl Watcher {
                         line,
                     }));
                     if more {
-                        draining = Some(old);
-                        self.pending.insert(index);
-                    } else if tailer.is_none() {
-                        let failed = open_current(&path, self.line_cap, &mut tailer, &mut warnings);
-                        needs_watch = failed;
-                        resolved_changed = !failed;
+                        draining.push_front(old);
                     }
                 }
-                Err(error) => {
-                    warnings.push(format!("{error}"));
-                    if tailer.is_none() {
-                        let failed = open_current(&path, self.line_cap, &mut tailer, &mut warnings);
-                        needs_watch = failed;
-                        resolved_changed = !failed;
-                    }
-                }
+                Err(error) => warnings.push(format!("{error}")),
             }
-            self.set_state(index, tailer, draining);
-            if resolved_changed {
-                self.refresh_resolved(index, &path);
-            }
-            self.warnings.extend(warnings);
-            if needs_watch {
-                self.ensure_watch(index);
-            }
-            return;
         }
 
         if let Some(mut current) = tailer.take() {
@@ -583,7 +565,14 @@ impl Watcher {
                             "source {} replaced; draining old inode and reopening at end",
                             path.display()
                         ));
-                        draining = Some(current);
+                        draining.push_back(current);
+                        if draining.len() > MAX_RETIRED_INODES {
+                            draining.pop_front();
+                            warnings.push(format!(
+                                "source {} has more than {MAX_RETIRED_INODES} retired inodes; dropped the oldest",
+                                path.display()
+                            ));
+                        }
                         match Tailer::open(&path, self.line_cap) {
                             Ok(new_tailer) => {
                                 tailer = Some(new_tailer);
@@ -594,7 +583,6 @@ impl Watcher {
                                 needs_watch = true;
                             }
                         }
-                        self.pending.insert(index);
                     } else {
                         let fingerprint_changed = match current.current_fingerprint() {
                             Ok(fingerprint) => fingerprint != current.fingerprint(),
@@ -660,6 +648,9 @@ impl Watcher {
             needs_watch = true;
         }
 
+        if !draining.is_empty() {
+            self.pending.insert(index);
+        }
         self.set_state(index, tailer, draining);
         if resolved_changed {
             self.refresh_resolved(index, &path);
@@ -667,24 +658,6 @@ impl Watcher {
         self.warnings.extend(warnings);
         if needs_watch {
             self.ensure_watch(index);
-        }
-    }
-}
-
-fn open_current(
-    path: &Path,
-    line_cap: usize,
-    tailer: &mut Option<Tailer>,
-    warnings: &mut Vec<String>,
-) -> bool {
-    match Tailer::open(path, line_cap) {
-        Ok(new_tailer) => {
-            *tailer = Some(new_tailer);
-            false
-        }
-        Err(error) => {
-            warnings.push(format!("{error}"));
-            true
         }
     }
 }

@@ -14,7 +14,8 @@ use std::time::Duration;
 use common::TestDir;
 use log_notify::config::Urgency;
 use log_notify::notify::{
-    DroppedLog, EventQueue, NotificationEvent, Notifier, NotifyError, Sleep, Worker, deliver_event,
+    DeliveryState, DroppedLog, EventQueue, NotificationEvent, Notifier, NotifyError, Sleep, Worker,
+    deliver_event,
 };
 
 type Calls = Arc<Mutex<Vec<(usize, u32)>>>;
@@ -116,6 +117,14 @@ type WorkerFixture = (
 );
 
 fn spawn_worker(dir: &TestDir, results: Vec<Result<u32, NotifyError>>) -> WorkerFixture {
+    spawn_worker_with_delivery(dir, results, Arc::new(DeliveryState::default()))
+}
+
+fn spawn_worker_with_delivery(
+    dir: &TestDir,
+    results: Vec<Result<u32, NotifyError>>,
+    delivery: Arc<DeliveryState>,
+) -> WorkerFixture {
     let (dropped, path) = dropped_log(dir);
     let queue = Arc::new(EventQueue::new(vec![4], Arc::clone(&dropped)));
     let (notifier, calls) = FakeNotifier::new(results);
@@ -125,6 +134,7 @@ fn spawn_worker(dir: &TestDir, results: Vec<Result<u32, NotifyError>>) -> Worker
         Box::new(notifier),
         dropped,
         Arc::new(sleeper),
+        delivery,
         None,
         Arc::new(AtomicBool::new(false)),
     );
@@ -276,6 +286,24 @@ fn worker_reuses_replaces_id_per_source() {
 }
 
 #[test]
+fn workers_share_replacement_ids_across_reload() {
+    let dir = TestDir::new("notify");
+    let delivery = Arc::new(DeliveryState::default());
+    let (queue_one, mut worker_one, calls_one, _, _) =
+        spawn_worker_with_delivery(&dir, vec![Ok(10)], Arc::clone(&delivery));
+    queue_one.push(event(0, "first"));
+    worker_one.drain();
+
+    let (queue_two, mut worker_two, calls_two, _, _) =
+        spawn_worker_with_delivery(&dir, vec![Ok(11)], Arc::clone(&delivery));
+    queue_two.push(event(0, "second"));
+    worker_two.drain();
+
+    assert_eq!(*calls_one.lock().unwrap(), vec![(0, 0)]);
+    assert_eq!(*calls_two.lock().unwrap(), vec![(0, 10)]);
+}
+
+#[test]
 fn critical_events_do_not_reuse_ids() {
     let dir = TestDir::new("notify");
     let (mut worker, calls) = worker_with_events(
@@ -396,6 +424,7 @@ fn spawn_panic_worker(
         Box::new(PanicNotifier),
         dropped,
         Arc::new(FakeSleep::new().0),
+        Arc::new(DeliveryState::default()),
         wake,
         Arc::clone(&panicked),
     );

@@ -9,8 +9,8 @@ desktop notifications.
 security control: it reads logs, reports matches, and keeps running when the
 desktop notification service is absent.
 
-**Status:** v0.2.3 released on 2026-12-01. Release assets:
-[`v0.2.3`](https://github.com/skea999/log-notify/releases/tag/v0.2.3).
+**Status:** v0.2.4 released on 2026-12-01. Release assets:
+[`v0.2.4`](https://github.com/skea999/log-notify/releases/tag/v0.2.4).
 
 ## Overview
 
@@ -263,9 +263,10 @@ The ID resets after a delivery failure or when the source is removed.
   copytruncate (shrink) and inode replacement, opens the new file immediately,
   and drains the old inode in bounded batches. Bytes still unread after the old
   inode is closed are not replayed.
-- **Notification text.** Log-controlled text is escaped for D-Bus markup and
-  stripped of control, bidi, and terminal escape characters. Both summary and
-  body escape `&`, `<`, and `>` before delivery.
+- **Notification text.** Log-controlled text is sanitised at every boundary.
+  The D-Bus body is escaped only when the daemon advertises `body-markup`;
+  otherwise literal text is sent. The summary is plain text. If the capability
+  query fails, escaping is used as the safe default.
 - **Cooldown per source.** After a notification, suppress further matches from
   that source for its configured window. Default is `60` seconds in the shipped
   config; the schema default is `0`.
