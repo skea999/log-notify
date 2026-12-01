@@ -51,7 +51,7 @@ None.
 - CI image pinned to Alpine 3.24 stable with a non-root runtime user; the three
   tools missing from stable come from edge/testing only, pinned.
 - `v0.2.3` restored the full CI tool gate and added the remaining regression
-  tests (126 total).
+  tests (126 total); tag CI `46637659467` green; flake pinned by `ad48d86`.
 - `v0.2.2` released 2026-12-01; tag CI `46626862977` green; flake pinned by
   `98d7c9e`.
 

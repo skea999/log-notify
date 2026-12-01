@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file (Keep a Changelo
 
 ## [0.2.3] — 2026-12-01
 
+### Release
+
+- Tag `v0.2.3` published: static musl tarball + sha256 and Nix flake source + sha256.
+- Tag CI `46637659467` green: verify, release, and Nix jobs.
+- `nix/binary.nix` pinned on main by commit `ad48d86`.
+
 ### Added
 
 - Missing regression coverage: new-file lines during retired-inode drain, multi-batch drain across reload, missing-source reload, line-cap reload, `[truncated]` output, retry cancellation, hardlink source aliases, symlink source aliases, and lock runtime-directory safety.
