@@ -62,8 +62,8 @@ None.
   flake pinned by `347f14d`.
 - `v0.2.7` writes dropped-event records before queue removal, adds
   `drop_pending`, follows dropped-log rotation, and resets corrupt queue JSON
-  from a fixed backup; 138 blocking tests; tag CI and flake pin recorded after
-  the release.
+  from a fixed backup; 138 blocking tests; tag CI `47081404819` green; flake pinned by
+  `c183500`.
 - `v0.2.2` released 2026-12-01; tag CI `46626862977` green; flake pinned by
   `98d7c9e`.
 

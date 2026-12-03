@@ -1,10 +1,10 @@
 {
   "goal": "log-notify v0.2: Rust daemon that tails configured log files, matches per-source regexes, and emits freedesktop notifications through D-Bus with bounded, crash-precise delivery.",
-  "status": "v0.2.7-release-in-progress-2026-12-03",
+  "status": "v0.2.7-released-2026-12-03",
   "active_goals": [
-    "Release v0.2.7 with dropped-record durability, drop_pending retry, dropped-log rotation, and corrupt-queue reset.",
+    "v0.2.7 released 2026-12-03: dropped-event records are durable before queue removal, drop_pending retries, dropped-log rotation, corrupt-queue reset.",
     "All 138 tests are blocking; no ignored tests.",
-    "Keep the no-replay contract and enqueue-first on hold pending user decision."
+    "Enqueue-first and dropped-log size policy remain on hold pending user decision."
   ],
   "decisions": [
     "Rust stable, edition 2024, single binary, Linux only, synchronous main loop, inotify-driven with no polling.",
@@ -96,7 +96,9 @@
     "User chose to keep the no-replay rule: the read-to-enqueue crash window stays documented, no durable offset resume.",
     "DroppedLog checks path identity before each record and reopens a rotated file; missing new file returns false after a stderr fallback.",
     "Reset only on serde JSON parse errors; quarantine to a fixed queue.json.corrupt, chmod 0600, fsync file and parent, then save a fresh empty queue.",
-    "Unreadable, unsupported-version, and non-regular queue paths still fail startup and leave the file untouched."
+    "Unreadable, unsupported-version, and non-regular queue paths still fail startup and leave the file untouched.",
+    "v0.2.7 tag CI 47081404819 green; release assets published; nix/binary.nix pinned by c183500.",
+    "pin-project-lite updated to 0.2.19 because 0.2.18 was yanked."
   ],
   "risks": [
     "Watcher warnings are not yet printed by a CLI; T10 must consume them.",
@@ -106,6 +108,6 @@
     "Session-memory scripts fail on this host with Nix libc relocation errors; context-mode ctx_* tools and this state file are the working alternative."
   ],
   "next_actions": [
-    "Tag v0.2.7, verify release assets and Nix pin, then record tag CI and pin in docs."
+    "No release action pending."
   ]
 }

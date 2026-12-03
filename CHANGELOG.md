@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file (Keep a Changelo
 
 ## [0.2.7] — 2026-12-03
 
+### Release
+
+- Tag `v0.2.7` published: static musl tarball + sha256 and Nix flake source + sha256.
+- Tag CI `47081404819` green: verify, release, and Nix jobs.
+- `nix/binary.nix` pinned on main by commit `c183500`.
+
 ### Fixed
 
 - Dropped-event records are written and fsynced before the event leaves the queue. Previously the queue was saved first: a crash between the save and the log write could remove an `inflight` event without recording it.

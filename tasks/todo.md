@@ -525,5 +525,5 @@ bus. The release tarball includes them.
 - [x] Record queue read/save failures as `storage_failed`; never evict in-flight on overflow.
 - [x] Follow dropped-log rename rotation and reapply mode `0600`.
 - [x] Preserve corrupt queue JSON as one fixed `queue.json.corrupt` backup and start empty.
-- [x] Run 138 blocking tests; tag CI and flake pin recorded after the release.
+- [x] Run 138 blocking tests; tag CI `47081404819` green; flake pinned by `c183500`.
 
