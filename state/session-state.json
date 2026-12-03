@@ -1,21 +1,21 @@
 {
-  "goal": "log-notify v0.1: Rust daemon that tails configured log files, matches per-source regexes, and emits freedesktop notifications through D-Bus with reliable bounded delivery.",
-  "status": "corrupt-queue-reset-2026-12-01",
+  "goal": "log-notify v0.2: Rust daemon that tails configured log files, matches per-source regexes, and emits freedesktop notifications through D-Bus with bounded, crash-precise delivery.",
+  "status": "v0.2.7-release-in-progress-2026-12-03",
   "active_goals": [
-    "Corrupt queue JSON is preserved once as queue.json.corrupt and startup continues with an empty queue.",
-    "I/O errors, unsupported versions, and non-regular queue paths stay fatal; no valid queue is discarded.",
-    "Keep the no-replay contract and the enqueue-first change on hold pending user decision."
+    "Release v0.2.7 with dropped-record durability, drop_pending retry, dropped-log rotation, and corrupt-queue reset.",
+    "All 138 tests are blocking; no ignored tests.",
+    "Keep the no-replay contract and enqueue-first on hold pending user decision."
   ],
   "decisions": [
     "Rust stable, edition 2024, single binary, Linux only, synchronous main loop, inotify-driven with no polling.",
-    "Read logs only; no native tool hooks; no replay or persistence; every source starts at end of file.",
+    "Read logs only; no native tool hooks; no log replay; every source starts at end of file. The queue JSON is the only persisted event state.",
     "Default config is data: sources, patterns, templates, urgency, cooldown, and queue capacity are TOML. No tool-specific code.",
     "TOML config with serde; compile every regex at startup; fail loud with file, line, and reason.",
     "Missing log source at startup: warn, watch nearest existing ancestor directory, continue. Re-resolve when intermediate directories appear. Permission denied is fatal.",
     "Main loop never calls D-Bus. Dedicated notifier worker with a bounded per-source queue: default 10, range 1..=100.",
-    "Queue overflow drops the oldest event of that source and logs it. No durable spool; pending events are lost on restart.",
+    "Queue overflow records the oldest pending event of that source before removal. The queue JSON is durable; pending events survive restart. In-flight events are never evicted.",
     "Notification failures retry 3 times with 1/2/4 s backoff and a 5 s zbus method timeout; missing service or exhausted retries drop and log.",
-    "Dropped-event log defaults to /var/log/log-notify.log; if unwritable, warn once and fall back to stderr.",
+    "Dropped-event log defaults to /var/log/log-notify.log; unwritable means stderr. Records are fsynced before removal; rename rotation is followed; an unrecorded drop stays drop_pending.",
     "zbus 6.6 async API driven by zbus::block_on in the worker; no async runtime.",
     "Non-UTF-8 lines use lossy conversion. Over-cap lines keep the capped prefix, discard the rest, and match once.",
     "XDG_RUNTIME_DIR unset: use /run/user/<uid> if present, else exit with a clear error.",
@@ -106,6 +106,6 @@
     "Session-memory scripts fail on this host with Nix libc relocation errors; context-mode ctx_* tools and this state file are the working alternative."
   ],
   "next_actions": [
-    "Enqueue-first is on hold pending user decision; corrupt-queue reset is implemented and verified."
+    "Tag v0.2.7, verify release assets and Nix pin, then record tag CI and pin in docs."
   ]
 }

@@ -3,7 +3,7 @@
 Plan: [`plan.md`](plan.md)
 Source spec: [`../docs/log-notify-spec.md`](../docs/log-notify-spec.md)
 
-Status: all tasks open. Documentation initialization is done.
+Status: v0.2.7 released 2026-12-03. v0.1 task list complete; release history below.
 
 ## Phase 1: Foundation
 
@@ -490,7 +490,7 @@ bus. The release tarball includes them.
 - [x] Fetch only those three tools from pinned edge/testing; keep Alpine 3.24 base.
 - [x] Add missing rotation, reload, panic, alias, lock, cooldown, truncation, and cancellation tests.
 - [x] Run 126 blocking tests plus full static, docs, and package verification.
-- [ ] Tag `v0.2.3` after release verification.
+- [x] Tag `v0.2.3`; tag CI `46637659467` green; flake pinned by `ad48d86`.
 
 ## v0.2.4 delivery hardening
 
@@ -499,7 +499,7 @@ bus. The release tarball includes them.
 - [x] Share replacement IDs and serialize delivery across reloaded workers.
 - [x] Log an in-flight event when a worker join times out.
 - [x] Add shared-ID regression test and run 128 tests.
-- [ ] Tag `v0.2.4` after release verification.
+- [x] Tag `v0.2.4`; tag CI `46645630180` green; flake pinned by `14661ae`.
 
 ## v0.2.5 persistent JSON queue
 
@@ -508,4 +508,22 @@ bus. The release tarball includes them.
 - [x] Peek/ack at-least-once delivery; queue survives shutdown and restart.
 - [x] Remap persisted events by source path and drop `source_removed`.
 - [x] Add persistence/reopen/remap tests; 129 tests pass.
-- [ ] Tag `v0.2.5` after release verification.
+- [x] Tag `v0.2.5`; tag CI `46669127214` green; flake pinned by `7555aa7`.
+
+## v0.2.6 crash-precise queue
+
+- [x] Persist `pending` and `inflight` state in the queue JSON.
+- [x] Claim before delivery and acknowledge after; crash leaves one `inflight`.
+- [x] Log a leftover `inflight` as `delivery_unconfirmed` and never retry it.
+- [x] Keep the queue JSON backward compatible; unstated items default to `pending`.
+- [x] Run 130 blocking tests; tag CI `46678103716` green; flake pinned by `347f14d`.
+
+## v0.2.7 dropped-record durability
+
+- [x] Write and fsync the dropped-event record before removing the event.
+- [x] Keep an event as `drop_pending` when the record cannot be written; retry on restart.
+- [x] Record queue read/save failures as `storage_failed`; never evict in-flight on overflow.
+- [x] Follow dropped-log rename rotation and reapply mode `0600`.
+- [x] Preserve corrupt queue JSON as one fixed `queue.json.corrupt` backup and start empty.
+- [x] Run 138 blocking tests; tag CI and flake pin recorded after the release.
+

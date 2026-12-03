@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented in this file (Keep a Changelog format, newest first). Policy: `.opencode/rules/workflow.md`.
 
-## [Unreleased] — 2026-12-01
+## [0.2.7] — 2026-12-03
 
 ### Fixed
 
@@ -14,6 +14,7 @@ All notable changes to this project are documented in this file (Keep a Changelo
 - The dropped-event log follows rename rotation: the next record reopens the new file and reapplies mode `0600`. If the new file is not present yet, the line goes to stderr and the event is retained.
 - Corrupt queue JSON at startup is preserved as one fixed `queue.json.corrupt` backup (overwritten on each reset) and the daemon starts with an empty queue. Other queue errors stay fatal.
 - A newly created dropped-event log fsyncs its directory entry.
+- Updated the transitive `pin-project-lite` dependency to `0.2.19`; `0.2.18` was yanked.
 
 ### Tests
 

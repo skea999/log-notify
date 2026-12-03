@@ -9,8 +9,8 @@ desktop notifications.
 security control: it reads logs, reports matches, and keeps running when the
 desktop notification service is absent.
 
-**Status:** v0.2.6 released on 2026-12-01. Release assets:
-[`v0.2.6`](https://github.com/skea999/log-notify/releases/tag/v0.2.6).
+**Status:** v0.2.7 released on 2026-12-03. Release assets:
+[`v0.2.7`](https://github.com/skea999/log-notify/releases/tag/v0.2.7).
 
 ## Overview
 
@@ -109,7 +109,7 @@ nix build
 nix profile install .
 ```
 
-`nix/binary.nix` is pinned to the published `v0.2.6` tarball. CI updates the
+`nix/binary.nix` is pinned to the published `v0.2.7` tarball. CI updates the
 pin on every `v*` tag and attaches the flake source to the release.
 
 ## Services

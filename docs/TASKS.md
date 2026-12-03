@@ -1,7 +1,7 @@
 # Tasks — log-notify
 
-**Milestone**: v0.2.6 released 2026-12-01
-**Updated**: 2026-11-30
+**Milestone**: v0.2.7 released 2026-12-03
+**Updated**: 2026-12-03
 
 Canonical task list: [`tasks/todo.md`](../tasks/todo.md).
 Implementation plan: [`tasks/plan.md`](../tasks/plan.md).
@@ -60,6 +60,10 @@ None.
 - `v0.2.6` adds durable `pending`/`inflight` state; crash-uncertain events are
   logged as `delivery_unconfirmed` and not retried; tag CI `46678103716` green;
   flake pinned by `347f14d`.
+- `v0.2.7` writes dropped-event records before queue removal, adds
+  `drop_pending`, follows dropped-log rotation, and resets corrupt queue JSON
+  from a fixed backup; 138 blocking tests; tag CI and flake pin recorded after
+  the release.
 - `v0.2.2` released 2026-12-01; tag CI `46626862977` green; flake pinned by
   `98d7c9e`.
 
@@ -83,6 +87,8 @@ None.
 | `/var/log/log-notify.log` may not be writable by a user service | Open | Daemon warns once and falls back to stderr; service unit can grant access or set `general.dropped_log` |
 | Queue state directory may be unavailable | Open | Queue defaults to `$XDG_STATE_HOME/log-notify/` or `~/.local/state/log-notify/`; startup fails loudly if it cannot be opened |
 | Reload drain can overlap an in-flight delivery | Accepted | ADR-0013; shared delivery state prevents duplicate replacement IDs |
+| Crash between a match and the queue write | Accepted | No-replay policy: every start begins at end of file; the line stays only in stderr |
+| Dropped-event log growth | Accepted | External `logrotate` owns retention; the queue itself is bounded |
 
 ---
 
