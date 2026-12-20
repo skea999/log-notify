@@ -693,6 +693,23 @@ fn open_tailer(
             ));
             Ok(None)
         }
+        Err(TailError::Open { source, .. }) => {
+            // Permission denied and friends: defer like NotFound. The source
+            // may become readable later (boot-time grant races, auditd
+            // recreating its log); the deferred reattach path retries
+            // whenever the file becomes statable or is written again. A
+            // single unreadable source must never kill the daemon —
+            // startup aborted on audit.log EACCES when auditd created it
+            // before the session (FeralOS run 2026-12-20T17-42-06Z: the
+            // reconfigure() fix covers reloads, Watcher::new/add_source =
+            // THIS path = the actual startup).
+            warnings.push(format!(
+                "source {} unreadable ({}); deferring until it opens",
+                path.display(),
+                source
+            ));
+            Ok(None)
+        }
         Err(error) => Err(error),
     }
 }

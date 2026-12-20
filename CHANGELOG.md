@@ -2,6 +2,10 @@
 
 All notable changes to this project are documented in this file (Keep a Changelog format, newest first). Policy: `.opencode/rules/workflow.md`.
 
+## [0.2.12] — 2026-12-20
+### Fixed
+- **The actual startup path now defers unreadable sources too** — 0.2.11 fixed `reconfigure()` (the reload path), but startup goes through `Watcher::new` → `add_source` → `open_tailer`, which still had the strict catch-all (`Err(error) => Err(error)`): a source that EXISTS but is unreadable at session start still killed the daemon. Measured live in the FeralOS harness (run `2026-12-20T17-42-06Z`, daemon 0.2.11 on the target): the same audit.log EACCES, the same exit 1 ×3. `open_tailer` now defers every open error the way the runtime re-open path already does; non-open errors (invalid line cap, not a regular file) stay fatal.
+
 ## [0.2.11] — 2026-12-20
 ### Fixed
 - **Startup no longer dies on one unreadable source** — `reconfigure()` treated every non-`NotFound` open failure as fatal (`Err(error) => return Err(error)`), so a watched log that exists but is not readable at session start aborted the whole daemon (exit 1, dinit `restarting too quickly`). Measured live in the FeralOS harness (run `2026-12-20T16-42-08Z`): auditd created `/var/log/audit/audit.log` before the first user session, the boot-time group grant (`log_group` + SIGHUP) had not landed yet, and the daemon hit `Permission denied (os error 13)` on its very first open — three restarts, then it stayed down (`log-notify.user` crash = the `niri_user_dinit_runtime` + `user_dinit_no_crash` FAILs). The runtime re-open path was ALREADY lenient (warn + defer); startup now matches it: open errors other than missing files defer the source with a warning and the existing reattach machinery retries whenever the file becomes statable or is written again. Non-open errors (invalid line cap, not a regular file) stay fatal.
