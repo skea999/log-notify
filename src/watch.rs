@@ -366,8 +366,9 @@ impl Watcher {
 
     /// Replace the source list, preserving offsets for paths that remain.
     ///
-    /// New paths are opened before any state changes. A non-`NotFound` open
-    /// failure aborts the reload and leaves the old watcher intact.
+    /// New paths are opened before any state changes. Unopenable sources
+    /// (missing, unreadable) are deferred with a warning and retried by the
+    /// polling path; only non-open errors abort the reload.
     pub fn reconfigure(&mut self, paths: &[PathBuf], line_cap: usize) -> Result<(), TailError> {
         let mut existing_paths: HashSet<PathBuf> = HashSet::new();
         let mut canonical_keys: HashMap<PathBuf, PathBuf> = HashMap::new();
@@ -399,6 +400,22 @@ impl Watcher {
                     self.warnings.push(format!(
                         "source {} not found; watching nearest ancestor",
                         path.display()
+                    ));
+                    opened.insert(path.clone(), None);
+                }
+                Err(TailError::Open { source, .. }) => {
+                    // Permission denied and friends: defer like NotFound. The
+                    // source may become readable later (boot-time grant
+                    // races, auditd recreating its log); the deferred
+                    // reattach path retries whenever the file becomes
+                    // statable or is written again. A single unreadable
+                    // source must never kill the daemon — startup aborted on
+                    // audit.log EACCES when auditd created it before the
+                    // session (FeralOS run 2026-12-20T16-42-08Z).
+                    self.warnings.push(format!(
+                        "source {} unreadable ({}); deferring until it opens",
+                        path.display(),
+                        source
                     ));
                     opened.insert(path.clone(), None);
                 }

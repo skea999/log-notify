@@ -3,9 +3,9 @@
 use std::path::{Path, PathBuf};
 
 use log_notify::config::{
-    Config, ConfigError, DEFAULT_DROPPED_LOG, DEFAULT_LINE_CAP_BYTES, DEFAULT_QUEUE_CAPACITY,
-    MAX_LINE_CAP_BYTES, MAX_QUEUE_CAPACITY, SYSTEM_CONFIG_PATH, Urgency, default_paths, load,
-    load_from,
+    Config, ConfigError, DEFAULT_LINE_CAP_BYTES, DEFAULT_QUEUE_CAPACITY, MAX_LINE_CAP_BYTES,
+    MAX_QUEUE_CAPACITY, SYSTEM_CONFIG_PATH, Urgency, default_paths, load, load_from,
+    resolve_default_dropped_log,
 };
 
 const FULL_CONFIG: &str = r#"
@@ -64,10 +64,7 @@ summary = "s"
     let config = Config::parse(Path::new("test.toml"), text).expect("valid config");
 
     assert_eq!(config.general.line_cap_bytes, DEFAULT_LINE_CAP_BYTES);
-    assert_eq!(
-        config.general.dropped_log,
-        PathBuf::from(DEFAULT_DROPPED_LOG)
-    );
+    assert_eq!(config.general.dropped_log, resolve_default_dropped_log());
     let source = &config.sources[0];
     assert_eq!(source.urgency, Urgency::Normal);
     assert_eq!(source.cooldown_secs, 0);

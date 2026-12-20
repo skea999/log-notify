@@ -2,6 +2,22 @@
 
 All notable changes to this project are documented in this file (Keep a Changelog format, newest first). Policy: `.opencode/rules/workflow.md`.
 
+## [0.2.11] — 2026-12-20
+### Fixed
+- **Startup no longer dies on one unreadable source** — `reconfigure()` treated every non-`NotFound` open failure as fatal (`Err(error) => return Err(error)`), so a watched log that exists but is not readable at session start aborted the whole daemon (exit 1, dinit `restarting too quickly`). Measured live in the FeralOS harness (run `2026-12-20T16-42-08Z`): auditd created `/var/log/audit/audit.log` before the first user session, the boot-time group grant (`log_group` + SIGHUP) had not landed yet, and the daemon hit `Permission denied (os error 13)` on its very first open — three restarts, then it stayed down (`log-notify.user` crash = the `niri_user_dinit_runtime` + `user_dinit_no_crash` FAILs). The runtime re-open path was ALREADY lenient (warn + defer); startup now matches it: open errors other than missing files defer the source with a warning and the existing reattach machinery retries whenever the file becomes statable or is written again. Non-open errors (invalid line cap, not a regular file) stay fatal.
+
+## [0.2.10] — 2026-12-20
+### Fixed
+- Collapsed the doubled `pub(crate) pub(crate) mod queue;` the 0.2.9 tag shipped (repeated-substring edit; still a parse error). Content identical to `c6197de`.
+
+## [0.2.9] — 2026-12-20
+### Fixed
+- `mod queue` made `pub(crate)`: E0603 — the dropped-log default resolver references `DEFAULT_QUEUE_DIR` from config.rs (follows 0.2.8).
+
+## [0.2.8] — 2026-12-20
+### Fixed
+- **Dropped-log default moved to the user state dir** — `DEFAULT_DROPPED_LOG` was the system path `/var/log/log-notify.log`, but the daemon is a USER-session service (never root): every deployment logged `cannot open dropped log: Permission denied; using stderr` and the dropped-event record was lost. Now resolves like the queue dir: `$XDG_STATE_HOME/log-notify/dropped.log`, then `$HOME/.local/state/log-notify/dropped.log`, system path as last resort; `DroppedLog::open` creates the state directories. (028917e)
+
 ## [0.2.7] — 2026-12-03
 
 ### Release

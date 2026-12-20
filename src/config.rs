@@ -26,7 +26,7 @@ const DEFAULT_DROPPED_FILE: &str = "dropped.log";
 /// own path: `$XDG_STATE_HOME/log-notify/dropped.log`, then
 /// `$HOME/.local/state/log-notify/dropped.log`; the compiled-in absolute
 /// default stays as the last resort (system deployments).
-fn resolve_default_dropped_log() -> PathBuf {
+pub fn resolve_default_dropped_log() -> PathBuf {
     if let Some(state) = std::env::var_os("XDG_STATE_HOME")
         && !state.is_empty()
     {
