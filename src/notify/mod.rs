@@ -5,7 +5,7 @@
 
 mod backend;
 mod dropped;
-mod queue;
+pub(crate) pub(crate) mod queue;
 mod types;
 mod util;
 mod worker;
