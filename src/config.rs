@@ -12,6 +12,7 @@ use thiserror::Error;
 use toml::Spanned;
 
 use crate::pattern::{CompiledPattern, PatternError};
+use crate::notify::queue::DEFAULT_QUEUE_DIR;
 
 /// Default maximum bytes considered per log line.
 pub const DEFAULT_LINE_CAP_BYTES: usize = 8192;
@@ -19,6 +20,31 @@ pub const DEFAULT_LINE_CAP_BYTES: usize = 8192;
 pub const MAX_LINE_CAP_BYTES: usize = 1_048_576;
 /// Default dropped-event log path.
 pub const DEFAULT_DROPPED_LOG: &str = "/var/log/log-notify.log";
+const DEFAULT_DROPPED_FILE: &str = "dropped.log";
+
+/// Resolve the default dropped-event log the way the queue resolves its
+/// own path: `$XDG_STATE_HOME/log-notify/dropped.log`, then
+/// `$HOME/.local/state/log-notify/dropped.log`; the compiled-in absolute
+/// default stays as the last resort (system deployments).
+fn resolve_default_dropped_log() -> PathBuf {
+    if let Some(state) = std::env::var_os("XDG_STATE_HOME")
+        && !state.is_empty()
+    {
+        let state = PathBuf::from(state);
+        if state.is_absolute() {
+            return state.join(DEFAULT_QUEUE_DIR).join(DEFAULT_DROPPED_FILE);
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME")
+        && !home.is_empty()
+    {
+        return PathBuf::from(home)
+            .join(".local/state")
+            .join(DEFAULT_QUEUE_DIR)
+            .join(DEFAULT_DROPPED_FILE);
+    }
+    PathBuf::from(DEFAULT_DROPPED_LOG)
+}
 /// Default pending notification capacity per source.
 pub const DEFAULT_QUEUE_CAPACITY: usize = 10;
 /// Maximum pending notification capacity per source.
@@ -184,7 +210,7 @@ impl Config {
                 }
                 PathBuf::from(value)
             }
-            None => PathBuf::from(DEFAULT_DROPPED_LOG),
+            None => resolve_default_dropped_log(),
         };
 
         if raw.sources.is_empty() {
