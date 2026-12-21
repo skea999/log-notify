@@ -20,6 +20,11 @@ use rustix::pipe::{PipeFlags, pipe_with};
 use crate::tail::{Line, READ_BUDGET_BYTES, TailError, Tailer};
 
 const MAX_RETIRED_INODES: usize = 4;
+/// How often `wait` re-checks the deferred sources that have no inotify
+/// watch (the retry path for sources whose ancestor directory did not
+/// exist / was not readable at startup): a stat-level check every few
+/// seconds, no busy loop.
+const DEFERRED_RETRY_SECS: i64 = 5;
 
 /// One line emitted by a watched source.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,6 +100,9 @@ pub struct Watcher {
     reload_reader: OwnedFd,
     reload_writer: Arc<OwnedFd>,
     line_cap: usize,
+    /// The poll timeout used while a deferred source has no inotify watch
+    /// (see `DEFERRED_RETRY_SECS`); tests shorten it.
+    deferred_retry: rustix::time::Timespec,
 }
 
 impl Watcher {
@@ -121,6 +129,10 @@ impl Watcher {
             reload_reader,
             reload_writer: Arc::new(reload_writer),
             line_cap,
+            deferred_retry: rustix::time::Timespec {
+                tv_sec: DEFERRED_RETRY_SECS,
+                tv_nsec: 0,
+            },
         };
 
         for path in paths {
@@ -143,7 +155,19 @@ impl Watcher {
                         .any(|directory| watcher.dir_watches.contains_key(directory))
                 });
                 if !has_watch {
-                    return Err(TailError::CannotWatch { path });
+                    // A deferred source with NO watchable ancestor must not
+                    // kill the daemon. Measured (FeralOS run
+                    // 2026-12-21T01-09-52Z): auditd segfaulted at boot, so
+                    // /var/log/audit was never created; the nearest ancestor
+                    // (/var/log, hardened 0750 root) is not readable by the
+                    // user-session daemon — every inotify add failed and the
+                    // daemon died with "cannot watch any ancestor". Warn and
+                    // leave it deferred: it attaches on a later reconfigure
+                    // (SIGHUP) or restart, exactly like the not-found sources.
+                    watcher.warnings.push(format!(
+                        "source {} has no watchable ancestor; deferring until a later reload",
+                        path.display()
+                    ));
                 }
             }
         }
@@ -190,7 +214,32 @@ impl Watcher {
                 return Ok(Wake::Idle);
             }
 
-            let (inotify_ready, shutdown_ready, reload_ready) = self.poll()?;
+            // Deferred sources with NO inotify watch (their ancestor
+            // directory did not exist or was not readable at startup —
+            // e.g. auditd dead, /var/log/audit never created; FeralOS run
+            // 2026-12-21T01-09-52Z) can never be woken by an event: poll
+            // with a timeout while any exists and retry the watch + the
+            // open on every timeout, so the source attaches by itself the
+            // moment it appears — the daemon works without the logs.
+            let timeout = self.has_unwatched_sources().then(|| self.deferred_retry);
+            let (inotify_ready, shutdown_ready, reload_ready, timed_out) =
+                self.poll(timeout.as_ref())?;
+            if timed_out {
+                let mut lines = Vec::new();
+                for index in 0..self.sources.len() {
+                    if self
+                        .sources
+                        .get(index)
+                        .is_some_and(|source| source.tailer.is_none())
+                    {
+                        self.reconcile_one(index, &mut lines);
+                    }
+                }
+                if !lines.is_empty() {
+                    return Ok(Wake::Lines(lines));
+                }
+                continue;
+            }
             if shutdown_ready {
                 self.drain_shutdown()?;
                 return Ok(Wake::Shutdown);
@@ -321,7 +370,10 @@ impl Watcher {
         Ok(None)
     }
 
-    fn poll(&self) -> Result<(bool, bool, bool), TailError> {
+    fn poll(
+        &self,
+        timeout: Option<&rustix::time::Timespec>,
+    ) -> Result<(bool, bool, bool, bool), TailError> {
         let inotify_fd = self.inotify.as_fd();
         let shutdown_fd = self.shutdown_reader.as_fd();
         let reload_fd = self.reload_reader.as_fd();
@@ -330,13 +382,15 @@ impl Watcher {
             PollFd::new(&shutdown_fd, PollFlags::IN),
             PollFd::new(&reload_fd, PollFlags::IN),
         ];
-        let ready = match poll(&mut fds, None) {
+        let ready = match poll(&mut fds, timeout) {
             Ok(ready) => ready,
-            Err(rustix::io::Errno::INTR) => return Ok((false, false, false)),
+            Err(rustix::io::Errno::INTR) => return Ok((false, false, false, false)),
             Err(error) => return Err(errno_error(error)),
         };
         if ready == 0 {
-            return Ok((false, false, false));
+            // the timeout elapsed: no fd is ready (the deferred-source
+            // retry path in `wait` — None = block forever, never timed out)
+            return Ok((false, false, false, true));
         }
         let [inotify_poll, shutdown_poll, reload_poll] = fds;
         if poll_failed(inotify_poll.revents()) {
@@ -353,7 +407,20 @@ impl Watcher {
             inotify_poll.revents().contains(PollFlags::IN),
             shutdown_poll.revents().contains(PollFlags::IN),
             reload_poll.revents().contains(PollFlags::IN),
+            false,
         ))
+    }
+
+    /// True while at least one deferred source (no tailer) has NO inotify
+    /// watch on any of its directories — such a source can never be woken
+    /// by an event, so `wait` polls with a timeout and retries it.
+    fn has_unwatched_sources(&self) -> bool {
+        self.sources.iter().any(|source| {
+            source.tailer.is_none()
+                && source_directories(source)
+                    .iter()
+                    .all(|directory| !self.dir_watches.contains_key(directory))
+        })
     }
 
     fn drain_shutdown(&self) -> Result<(), TailError> {
@@ -781,5 +848,77 @@ fn inotify_error(source: io::Error) -> TailError {
 fn errno_error(error: rustix::io::Errno) -> TailError {
     TailError::Inotify {
         source: io::Error::from_raw_os_error(error.raw_os_error()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_watcher_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "log-notify-watch-{}-{}-{}",
+            tag,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("create the temp dir");
+        dir
+    }
+
+    /// A deferred source with NO inotify watch must not kill the daemon
+    /// and must attach by itself once it appears — the poll-timeout retry
+    /// (FeralOS run 2026-12-21T01-09-52Z: auditd dead, /var/log/audit
+    /// never created, the hardened /var/log unreadable by the user).
+    #[test]
+    fn unwatched_deferred_source_attaches_on_the_retry() {
+        let dir = temp_watcher_dir("unwatched");
+        let path = dir.join("late.log");
+        let mut watcher = Watcher::new(std::slice::from_ref(&path), 1024).expect("watcher");
+        // simulate "no watchable ancestor" (the EACCES case a user session
+        // hits on a hardened 0750 /var/log — not reproducible as root):
+        // drop every watch
+        for watch in watcher.dir_watches.values() {
+            let _ = watcher.inotify.watches().remove(watch.clone());
+        }
+        watcher.dir_watches.clear();
+        assert!(watcher.has_unwatched_sources(), "precondition: no watch");
+        watcher.deferred_retry.tv_sec = 0;
+        watcher.deferred_retry.tv_nsec = 20_000_000; // 20 ms
+
+        // the producer creates the log while NOBODY watches its directory
+        std::fs::write(&path, b"first line\n").expect("create the log");
+
+        // shut the watcher down after the retry had time to run: without
+        // the retry path `wait` blocks until this trigger and the source
+        // stays deferred; with it, the timeout attaches the source first
+        let shutdown = watcher.shutdown_handle();
+        let trigger = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            shutdown.trigger();
+        });
+        // dropping the watches queues IN_IGNORED events, so the first
+        // wake(s) may be Lines/Idle — keep waiting until the shutdown
+        let mut wakes = 0;
+        loop {
+            wakes += 1;
+            assert!(wakes < 50, "wait never reached the shutdown trigger");
+            if matches!(watcher.wait().expect("wait"), Wake::Shutdown) {
+                break;
+            }
+        }
+        trigger.join().expect("trigger thread");
+        assert!(
+            watcher.sources[0].tailer.is_some(),
+            "the retry must have attached the late source without any event"
+        );
+        assert!(
+            !watcher.dir_watches.is_empty(),
+            "the retry must have re-armed the watch"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

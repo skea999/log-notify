@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file (Keep a Changelog format, newest first). Policy: `.opencode/rules/workflow.md`.
 
+## [0.2.13] — 2026-12-21
+### Fixed
+- **The daemon works even when a watched log (and its directory) does not exist yet.** Two stacked fixes, both measured in the FeralOS harness (run `2026-12-21T01-09-52Z`, Alpine 3.25: auditd segfaulted at boot, `/var/log/audit` was never created, the nearest ancestor `/var/log` is hardened 0750 root and unreadable by the user-session daemon):
+  1. `Watcher::new` turned the "no inotify watch on any source directory" state into a fatal `CannotWatch` ("cannot watch any ancestor of /var/log/audit/audit.log", exit 1 ×3). It now warns and leaves the source deferred.
+  2. A deferred source without a watch can never be woken by an event, so it would have stayed deferred until a reload/restart. `wait` now polls with a timeout (`DEFERRED_RETRY_SECS` = 5 s, only while such sources exist — zero cost otherwise) and on every timeout re-arms the watch and retries the open, so the source attaches BY ITSELF the moment the file appears. Unit test: `unwatched_deferred_source_attaches_on_the_retry` (simulates the unwatchable ancestor by dropping the watches, asserts the attach without any inotify event).
+
 ## [0.2.12] — 2026-12-20
 ### Fixed
 - **The actual startup path now defers unreadable sources too** — 0.2.11 fixed `reconfigure()` (the reload path), but startup goes through `Watcher::new` → `add_source` → `open_tailer`, which still had the strict catch-all (`Err(error) => Err(error)`): a source that EXISTS but is unreadable at session start still killed the daemon. Measured live in the FeralOS harness (run `2026-12-20T17-42-06Z`, daemon 0.2.11 on the target): the same audit.log EACCES, the same exit 1 ×3. `open_tailer` now defers every open error the way the runtime re-open path already does; non-open errors (invalid line cap, not a regular file) stay fatal.
