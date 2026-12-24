@@ -17,7 +17,7 @@ RUN apk add --no-cache \
     ca-certificates=20261020-r0 \
     curl=8.23.0-r0 \
     git=2.54.1-r0 \
-    nodejs=24.22.3-r0 \
+    nodejs=24.24.0-r0 \
     npm=11.12.1-r0 \
     tar=1.35-r5 \
     build-base=0.5-r4 \
