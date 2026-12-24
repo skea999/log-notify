@@ -3,29 +3,41 @@
 All notable changes to this project are documented in this file (Keep a Changelog format, newest first). Policy: `.opencode/rules/workflow.md`.
 
 ## [0.2.13] — 2026-12-21
+
 ### Fixed
+
 - **The daemon works even when a watched log (and its directory) does not exist yet.** Two stacked fixes, both measured in the FeralOS harness (run `2026-12-21T01-09-52Z`, Alpine 3.25: auditd segfaulted at boot, `/var/log/audit` was never created, the nearest ancestor `/var/log` is hardened 0750 root and unreadable by the user-session daemon):
   1. `Watcher::new` turned the "no inotify watch on any source directory" state into a fatal `CannotWatch` ("cannot watch any ancestor of /var/log/audit/audit.log", exit 1 ×3). It now warns and leaves the source deferred.
   2. A deferred source without a watch can never be woken by an event, so it would have stayed deferred until a reload/restart. `wait` now polls with a timeout (`DEFERRED_RETRY_SECS` = 5 s, only while such sources exist — zero cost otherwise) and on every timeout re-arms the watch and retries the open, so the source attaches BY ITSELF the moment the file appears. Unit test: `unwatched_deferred_source_attaches_on_the_retry` (simulates the unwatchable ancestor by dropping the watches, asserts the attach without any inotify event).
 
 ## [0.2.12] — 2026-12-20
+
 ### Fixed
+
 - **The actual startup path now defers unreadable sources too** — 0.2.11 fixed `reconfigure()` (the reload path), but startup goes through `Watcher::new` → `add_source` → `open_tailer`, which still had the strict catch-all (`Err(error) => Err(error)`): a source that EXISTS but is unreadable at session start still killed the daemon. Measured live in the FeralOS harness (run `2026-12-20T17-42-06Z`, daemon 0.2.11 on the target): the same audit.log EACCES, the same exit 1 ×3. `open_tailer` now defers every open error the way the runtime re-open path already does; non-open errors (invalid line cap, not a regular file) stay fatal.
 
 ## [0.2.11] — 2026-12-20
+
 ### Fixed
+
 - **Startup no longer dies on one unreadable source** — `reconfigure()` treated every non-`NotFound` open failure as fatal (`Err(error) => return Err(error)`), so a watched log that exists but is not readable at session start aborted the whole daemon (exit 1, dinit `restarting too quickly`). Measured live in the FeralOS harness (run `2026-12-20T16-42-08Z`): auditd created `/var/log/audit/audit.log` before the first user session, the boot-time group grant (`log_group` + SIGHUP) had not landed yet, and the daemon hit `Permission denied (os error 13)` on its very first open — three restarts, then it stayed down (`log-notify.user` crash = the `niri_user_dinit_runtime` + `user_dinit_no_crash` FAILs). The runtime re-open path was ALREADY lenient (warn + defer); startup now matches it: open errors other than missing files defer the source with a warning and the existing reattach machinery retries whenever the file becomes statable or is written again. Non-open errors (invalid line cap, not a regular file) stay fatal.
 
 ## [0.2.10] — 2026-12-20
+
 ### Fixed
+
 - Collapsed the doubled `pub(crate) pub(crate) mod queue;` the 0.2.9 tag shipped (repeated-substring edit; still a parse error). Content identical to `c6197de`.
 
 ## [0.2.9] — 2026-12-20
+
 ### Fixed
+
 - `mod queue` made `pub(crate)`: E0603 — the dropped-log default resolver references `DEFAULT_QUEUE_DIR` from config.rs (follows 0.2.8).
 
 ## [0.2.8] — 2026-12-20
+
 ### Fixed
+
 - **Dropped-log default moved to the user state dir** — `DEFAULT_DROPPED_LOG` was the system path `/var/log/log-notify.log`, but the daemon is a USER-session service (never root): every deployment logged `cannot open dropped log: Permission denied; using stderr` and the dropped-event record was lost. Now resolves like the queue dir: `$XDG_STATE_HOME/log-notify/dropped.log`, then `$HOME/.local/state/log-notify/dropped.log`, system path as last resort; `DroppedLog::open` creates the state directories. (028917e)
 
 ## [0.2.7] — 2026-12-03
