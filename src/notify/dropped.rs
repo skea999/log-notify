@@ -32,14 +32,14 @@ impl DroppedLog {
         // The state directories may not exist yet on a fresh user home —
         // create them so the very first run can open the file (the queue
         // does the same for its own path).
-        if let Some(parent) = path.parent() {
-            if let Err(error) = fs::create_dir_all(parent) {
-                eprintln!(
-                    "log-notify: cannot create dropped log directory {}: {error}; using stderr",
-                    parent.display()
-                );
-                return Self::stderr();
-            }
+        if let Some(parent) = path.parent()
+            && let Err(error) = fs::create_dir_all(parent)
+        {
+            eprintln!(
+                "log-notify: cannot create dropped log directory {}: {error}; using stderr",
+                parent.display()
+            );
+            return Self::stderr();
         }
         match open_file(path) {
             Ok(file) => {

@@ -221,7 +221,7 @@ impl Watcher {
             // with a timeout while any exists and retry the watch + the
             // open on every timeout, so the source attaches by itself the
             // moment it appears — the daemon works without the logs.
-            let timeout = self.has_unwatched_sources().then(|| self.deferred_retry);
+            let timeout = self.has_unwatched_sources().then_some(self.deferred_retry);
             let (inotify_ready, shutdown_ready, reload_ready, timed_out) =
                 self.poll(timeout.as_ref())?;
             if timed_out {

@@ -22,8 +22,9 @@ pub const MAX_LINE_CAP_BYTES: usize = 1_048_576;
 pub const DEFAULT_DROPPED_LOG: &str = "/var/log/log-notify.log";
 const DEFAULT_DROPPED_FILE: &str = "dropped.log";
 
-/// Resolve the default dropped-event log the way the queue resolves its
-/// own path: `$XDG_STATE_HOME/log-notify/dropped.log`, then
+/// Resolve the default dropped-event log like the queue path resolver.
+///
+/// `$XDG_STATE_HOME/log-notify/dropped.log`, then
 /// `$HOME/.local/state/log-notify/dropped.log`; the compiled-in absolute
 /// default stays as the last resort (system deployments).
 pub fn resolve_default_dropped_log() -> PathBuf {

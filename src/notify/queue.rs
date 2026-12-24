@@ -25,7 +25,7 @@ use super::dropped::DroppedLog;
 use super::types::{DropReason, DroppedEvent, NotificationEvent};
 
 const QUEUE_VERSION: u32 = 1;
-pub(crate) const DEFAULT_QUEUE_DIR: &str = "log-notify";
+const DEFAULT_QUEUE_DIR: &str = "log-notify";
 const DEFAULT_QUEUE_FILE: &str = "queue.json";
 
 /// Queue file failure.
