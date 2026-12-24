@@ -15,8 +15,9 @@ All service files run `/usr/bin/log-notify` with the default config lookup:
   owns `org.freedesktop.Notifications`.
 - Read permission on every configured log file.
 - A writable path for `general.dropped_log`, or accept the stderr fallback.
-  The shipped default `/var/log/log-notify.log` is usually not writable by a
-  user service.
+  The resolved default `$XDG_STATE_HOME/log-notify/dropped.log` (or
+  `~/.local/state/log-notify/dropped.log`) is user-writable; a custom absolute
+  path must be writable by the user service.
 - A writable state directory for the JSON queue:
   `$XDG_STATE_HOME/log-notify/queue.json`, falling back to
   `~/.local/state/log-notify/queue.json`. The service files inherit the user

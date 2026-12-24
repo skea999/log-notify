@@ -171,7 +171,6 @@ a log format changes later, fix only the config file.
 
 [general]
 line_cap_bytes = 8192
-dropped_log = "/var/log/log-notify.log"
 
 [[source]]
 path = "/var/log/fail2ban.log"
@@ -234,7 +233,7 @@ General fields:
 | Field | Default | Description |
 |-------|---------|-------------|
 | `general.line_cap_bytes` | `8192` | Maximum bytes per line, `1..=1048576`. Longer lines are capped before matching. |
-| `general.dropped_log` | `/var/log/log-notify.log` | Absolute file for dropped events. If unwritable, the daemon logs one warning to stderr and falls back to stderr. |
+| `general.dropped_log` | `$XDG_STATE_HOME/log-notify/dropped.log`, falling back to `~/.local/state/log-notify/dropped.log` | Optional absolute file for dropped events. If unwritable, the daemon logs one warning to stderr and falls back to stderr. |
 
 ### Notification urgency
 
@@ -297,14 +296,15 @@ The ID resets after a delivery failure or when the source is removed.
   service or exhausted retries drops the event and logs it. Tailing never waits
   for D-Bus.
 - **Dropped events.** Written to `general.dropped_log`, default
-  `/var/log/log-notify.log`, one line each. Each record is flushed and fsynced
-  before the event leaves the queue. The daemon does not rotate it; configure
-  external `logrotate` for retention. The file is mode `0600`; symlinks and
-  non-regular files are rejected. If it is not writable or cannot be secured,
-  the daemon warns once and uses stderr. If an append fails, the line also goes
-  to stderr and the event stays queued as `drop_pending` for the next start.
-  If the log is renamed or recreated, the next record reopens the new file and
-  reapplies mode `0600`.
+  `$XDG_STATE_HOME/log-notify/dropped.log` (falling back to
+  `~/.local/state/log-notify/dropped.log`), one line each. Each record is
+  flushed and fsynced before the event leaves the queue. The daemon does not
+  rotate it; configure external `logrotate` for retention. The file is mode
+  `0600`; symlinks and non-regular files are rejected. If it is not writable or
+  cannot be secured, the daemon warns once and uses stderr. If an append fails,
+  the line also goes to stderr and the event stays queued as `drop_pending` for
+  the next start. If the log is renamed or recreated, the next record reopens
+  the new file and reapplies mode `0600`.
 - **No log replay.** Startup starts each source at the current end of file;
   pre-start log content is not replayed. A matching line read but not yet
   enqueued when the process dies is therefore not recorded. Closing that window
@@ -332,12 +332,13 @@ or the tool that owns the log file.
 - Monitored logs: `log-notify` handles copytruncate and inode replacement after
   the external rotation. It does not rename, truncate, compress, or delete them.
 - Dropped-event log: `log-notify` only appends. Configure a separate `logrotate`
-  rule for `/var/log/log-notify.log`.
+  rule for the resolved dropped-event path (`~/.local/state/log-notify/dropped.log`
+  with the default config).
 
 Example:
 
 ```text
-/var/log/log-notify.log {
+/home/user/.local/state/log-notify/dropped.log {
     weekly
     rotate 4
     compress

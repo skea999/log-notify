@@ -68,8 +68,10 @@ dropped-event log with a reason: `queue_full`, `notify_failed`, or `no_service`.
 _Avoid_: lost notification, discard
 
 **Dropped-event log**
-File configured by `general.dropped_log`, default `/var/log/log-notify.log`. If
-unwritable, the daemon falls back to stderr after one warning.
+File configured by `general.dropped_log`, default
+`$XDG_STATE_HOME/log-notify/dropped.log` (falling back to
+`~/.local/state/log-notify/dropped.log`). If unwritable, the daemon falls back
+to stderr after one warning.
 _Avoid_: error log, dead-letter file
 
 **Notifier worker**
