@@ -12,7 +12,6 @@ use thiserror::Error;
 use toml::Spanned;
 
 use crate::pattern::{CompiledPattern, PatternError};
-use crate::notify::queue::DEFAULT_QUEUE_DIR;
 
 /// Default maximum bytes considered per log line.
 pub const DEFAULT_LINE_CAP_BYTES: usize = 8192;
@@ -20,6 +19,7 @@ pub const DEFAULT_LINE_CAP_BYTES: usize = 8192;
 pub const MAX_LINE_CAP_BYTES: usize = 1_048_576;
 /// Default dropped-event log path.
 pub const DEFAULT_DROPPED_LOG: &str = "/var/log/log-notify.log";
+pub(crate) const DEFAULT_QUEUE_DIR: &str = "log-notify";
 const DEFAULT_DROPPED_FILE: &str = "dropped.log";
 
 /// Resolve the default dropped-event log like the queue path resolver.

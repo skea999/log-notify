@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
+use crate::config::DEFAULT_QUEUE_DIR;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -25,7 +27,7 @@ use super::dropped::DroppedLog;
 use super::types::{DropReason, DroppedEvent, NotificationEvent};
 
 const QUEUE_VERSION: u32 = 1;
-const DEFAULT_QUEUE_DIR: &str = "log-notify";
+
 const DEFAULT_QUEUE_FILE: &str = "queue.json";
 
 /// Queue file failure.

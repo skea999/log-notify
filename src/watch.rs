@@ -856,22 +856,28 @@ mod tests {
     use super::*;
 
     fn temp_watcher_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "log-notify-watch-{}-{}-{}",
-            tag,
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
+        // The clippy.toml policy: runtime temp files go under artifacts/,
+        // never the host temp dir.
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("artifacts")
+            .join("tests")
+            .join("watch")
+            .join(format!(
+                "{}-{}-{}",
+                tag,
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .expect("clock")
+                    .as_nanos()
+            ));
         std::fs::create_dir_all(&dir).expect("create the temp dir");
         dir
     }
 
     /// A deferred source with NO inotify watch must not kill the daemon
     /// and must attach by itself once it appears — the poll-timeout retry
-    /// (FeralOS run 2026-12-21T01-09-52Z: auditd dead, /var/log/audit
+    /// (`FeralOS` run 2026-12-21T01-09-52Z: auditd dead, /var/log/audit
     /// never created, the hardened /var/log unreadable by the user).
     #[test]
     fn unwatched_deferred_source_attaches_on_the_retry() {
