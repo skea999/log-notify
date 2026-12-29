@@ -14,7 +14,7 @@ cooldown_secs = 30
 [[source]]
 path = "/var/log/sudo.log"
 pattern = 'COMMAND='
-summary = "comando sudo"
+summary = "sudo command"
 body    = "{line}"
 urgency = "normal"
 cooldown_secs = 0
