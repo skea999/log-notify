@@ -173,6 +173,31 @@ a log format changes later, fix only the config file.
 line_cap_bytes = 8192
 
 [[source]]
+path = "/var/log/auth.log"
+pattern = 'sshd.*(Accepted|Failed password)|session opened for user'
+summary = "accesso al sistema"
+body    = "{line}"
+urgency = "normal"
+cooldown_secs = 30
+
+[[source]]
+path = "/var/log/sudo.log"
+pattern = 'COMMAND='
+summary = "comando sudo"
+body    = "{line}"
+urgency = "normal"
+cooldown_secs = 0
+
+[[source]]
+path = "/var/log/firewall.log"
+pattern = 'fw-(drop|invalid) '
+summary = "firewall blocked packet"
+body    = "{line}"
+urgency = "normal"
+cooldown_secs = 300
+queue_capacity = 5
+
+[[source]]
 path = "/var/log/fail2ban.log"
 pattern = ' Ban [0-9]+\.[0-9]+\.[0-9]+\.[0-9]+ '
 summary = "fail2ban ban"
