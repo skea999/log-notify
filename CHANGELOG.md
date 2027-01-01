@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented in this file (Keep a Changelog format, newest first). Policy: `.opencode/rules/workflow.md`.
 
+## [0.3.0] — 2027-01-01
+
+### Added
+
+- `--validate` parses and validates the selected config (TOML, regex, templates,
+  bounds, duplicate paths, dropped-log checks), prints `log-notify: config
+  valid`, and exits without opening log files, creating state, or starting the
+  daemon. Invalid configs exit nonzero with the path/line/reason error.
+
 ## [0.2.15] — 2027-01-01
 
 ### Added

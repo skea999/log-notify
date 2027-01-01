@@ -3,7 +3,7 @@
 Plan: [`plan.md`](plan.md)
 Source spec: [`../docs/log-notify-spec.md`](../docs/log-notify-spec.md)
 
-Status: v0.2.7 released 2026-12-03. v0.1 task list complete; release history below.
+Status: v0.3.0 released 2027-01-01. v0.1 task list complete; release history below.
 
 ## Phase 1: Foundation
 

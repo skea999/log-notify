@@ -502,3 +502,54 @@ fn invalid_user_config_fails_loud_naming_the_user_path() {
         "stderr should name the user config: {stderr}"
     );
 }
+
+#[test]
+fn validate_flag_accepts_valid_config_without_runtime_state() {
+    let dir = TestDir::new("cli");
+    let (config, _log) = config_for(&dir, "FOUND$");
+    let output = run_validate(&dir, &config);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("log-notify: config valid"));
+    assert!(!dir.path().join("state").exists());
+}
+
+#[test]
+fn validate_flag_rejects_invalid_config_with_location() {
+    let dir = TestDir::new("cli");
+    let config = dir.file("invalid.toml");
+    fs::write(
+        &config,
+        r#"
+[[source]]
+path = "relative.log"
+pattern = "("
+summary = "bad"
+"#,
+    )
+    .expect("write invalid config");
+    let output = run_validate(&dir, &config);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("invalid.toml"), "{stderr}");
+    assert!(
+        stderr.contains("pattern") || stderr.contains("path"),
+        "{stderr}"
+    );
+}
+
+fn run_validate(dir: &TestDir, config: &std::path::Path) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_log-notify"))
+        .args([
+            "--config",
+            config.to_str().expect("config path"),
+            "--validate",
+        ])
+        .env("XDG_RUNTIME_DIR", dir.path())
+        .env("XDG_STATE_HOME", dir.path().join("state"))
+        .output()
+        .expect("run binary")
+}

@@ -1,6 +1,6 @@
 {
   "goal": "log-notify v0.2: Rust daemon that tails configured log files, matches per-source regexes, and emits freedesktop notifications through D-Bus with bounded, crash-precise delivery.",
-  "status": "v0.2.7-released-2026-12-03",
+  "status": "v0.3.0-released-2027-01-01",
   "active_goals": [
     "v0.2.7 released 2026-12-03: dropped-event records are durable before queue removal, drop_pending retries, dropped-log rotation, corrupt-queue reset.",
     "All 138 tests are blocking; no ignored tests.",

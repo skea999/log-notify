@@ -9,7 +9,7 @@ D-Bus `org.freedesktop.Notifications` via zbus 6.6. TOML config, Rust `regex`
 patterns. Main loop never calls D-Bus; a bounded queue and a dedicated notifier
 worker isolate delivery.
 
-**State:** v0.2.2 released (2026-12-01); review hardening is on `main`.
+**State:** v0.3.0 released (2027-01-01).
 Canonical work list: `tasks/todo.md`.
 
 ## Project Structure
@@ -65,7 +65,7 @@ cargo test
 Runtime:
 
 ```bash
-log-notify [--config PATH] [--dry-run] [--once] [--verbose] [--version]
+log-notify [--config PATH] [--validate] [--dry-run] [--once] [--verbose] [--version]
 ```
 
 ## Quality Requirements

@@ -9,8 +9,8 @@ desktop notifications.
 security control: it reads logs, reports matches, and keeps running when the
 desktop notification service is absent.
 
-**Status:** v0.2.7 released on 2026-12-03. Release assets:
-[`v0.2.7`](https://github.com/skea999/log-notify/releases/tag/v0.2.7).
+**Status:** v0.3.0 released on 2027-01-01. Release assets:
+[`v0.3.0`](https://github.com/skea999/log-notify/releases/tag/v0.3.0).
 
 ## Overview
 
@@ -112,8 +112,8 @@ nix build
 nix profile install .
 ```
 
-`nix/binary.nix` is pinned to the published `v0.2.7` tarball. CI updates the
-pin on every `v*` tag and attaches the flake source to the release.
+`nix/binary.nix` is pinned to the latest published release tarball. CI updates
+the pin on every `v*` tag and attaches the flake source to the release.
 
 ## Services
 
@@ -132,12 +132,13 @@ for enable commands, config overrides, and the dropped-log path.
 ## Usage
 
 ```text
-log-notify [--config PATH] [--dry-run] [--once] [--verbose] [--version]
+log-notify [--config PATH] [--validate] [--dry-run] [--once] [--verbose] [--version]
 ```
 
 | Flag | Behavior |
 |------|----------|
 | `--config PATH` | Use this config file. Without it, try `$XDG_CONFIG_HOME/log-notify/log-notify.toml` (or `~/.config/log-notify/log-notify.toml`), then `/etc/log-notify/log-notify.toml`. |
+| `--validate` | Parse and validate the config, print `log-notify: config valid`, and exit without opening logs, creating state, or starting the daemon. |
 | `--dry-run` | Run normally, but print matched events to stdout instead of sending notifications. Useful for pattern testing. |
 | `--once` | Exit after the first match. In normal mode, wait for its delivery outcome before exiting. Useful for scripts and tests. |
 | `--verbose` | Add tail-debug lines to stderr. |

@@ -1,6 +1,6 @@
 # Tasks — log-notify
 
-**Milestone**: v0.2.7 released 2026-12-03
+**Milestone**: v0.3.0 released 2027-01-01
 **Updated**: 2026-12-03
 
 Canonical task list: [`tasks/todo.md`](../tasks/todo.md).

@@ -19,6 +19,10 @@ struct Cli {
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
 
+    /// Validate the configuration file and exit without starting the daemon.
+    #[arg(long)]
+    validate: bool,
+
     /// Print matched events to stdout instead of notifying.
     #[arg(long)]
     dry_run: bool,
@@ -34,6 +38,18 @@ struct Cli {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if cli.validate {
+        return match log_notify::config::load_from(cli.config.as_deref()) {
+            Ok(_) => {
+                println!("log-notify: config valid");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("log-notify: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let options = RuntimeOptions {
         dry_run: cli.dry_run,
         once: cli.once,
