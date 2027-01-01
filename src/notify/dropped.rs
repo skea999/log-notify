@@ -1,13 +1,47 @@
 //! Dropped-event log.
 
+use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, BufWriter, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use crate::config::{DEFAULT_DROPPED_LOG_BACKUPS, DEFAULT_DROPPED_LOG_MAX_BYTES};
+
 use super::types::DroppedEvent;
 use super::util::one_line;
+
+/// Rotation policy for the dropped-event log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DroppedLogPolicy {
+    /// Rotate before an append would exceed this many bytes; 0 disables
+    /// rotation.
+    pub max_bytes: usize,
+    /// Number of rotated backups to keep (`.1` newest .. `.N` oldest); 0
+    /// truncates the log in place without keeping backups.
+    pub backups: usize,
+}
+
+impl Default for DroppedLogPolicy {
+    fn default() -> Self {
+        Self {
+            max_bytes: DEFAULT_DROPPED_LOG_MAX_BYTES,
+            backups: DEFAULT_DROPPED_LOG_BACKUPS,
+        }
+    }
+}
+
+impl DroppedLogPolicy {
+    fn should_rotate(&self, current_size: u64, line_len: usize) -> bool {
+        if self.max_bytes == 0 || current_size == 0 {
+            return false;
+        }
+        let max = u64::try_from(self.max_bytes).unwrap_or(u64::MAX);
+        let line_len = u64::try_from(line_len).unwrap_or(u64::MAX);
+        current_size.saturating_add(line_len) > max
+    }
+}
 
 /// Append-only log for dropped notifications.
 #[derive(Debug)]
@@ -15,6 +49,7 @@ pub struct DroppedLog {
     writer: Mutex<DroppedWriter>,
     identity: Mutex<Option<(u64, u64)>>,
     path: Option<PathBuf>,
+    policy: DroppedLogPolicy,
 }
 
 #[derive(Debug)]
@@ -24,10 +59,16 @@ enum DroppedWriter {
 }
 
 impl DroppedLog {
-    /// Open the configured dropped-event log. On failure, warn once and use
-    /// stderr; the daemon keeps running.
+    /// Open the configured dropped-event log with the default rotation
+    /// policy. On failure, warn once and use stderr; the daemon keeps running.
     #[must_use]
     pub fn open(path: &Path) -> Self {
+        Self::open_with_policy(path, DroppedLogPolicy::default())
+    }
+
+    /// Open the configured dropped-event log with an explicit rotation policy.
+    #[must_use]
+    pub fn open_with_policy(path: &Path, policy: DroppedLogPolicy) -> Self {
         let existed = path.exists();
         // The state directories may not exist yet on a fresh user home —
         // create them so the very first run can open the file (the queue
@@ -67,6 +108,7 @@ impl DroppedLog {
                     writer: Mutex::new(DroppedWriter::File(BufWriter::new(file))),
                     identity: Mutex::new(Some((metadata.dev(), metadata.ino()))),
                     path: Some(path.to_path_buf()),
+                    policy,
                 }
             }
             Err(error) => {
@@ -119,6 +161,7 @@ impl DroppedLog {
             writer: Mutex::new(DroppedWriter::Stderr),
             identity: Mutex::new(None),
             path: None,
+            policy: DroppedLogPolicy::default(),
         }
     }
 
@@ -134,16 +177,27 @@ impl DroppedLog {
             .writer
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let DroppedWriter::File(_) = &*writer
+        if matches!(&*writer, DroppedWriter::File(_))
             && let Some(path) = self.path.as_deref()
-            && let Err(error) = self.refresh_if_rotated(path, &mut writer)
         {
-            drop(writer);
-            write_stderr(&format!(
-                "log-notify: cannot reopen rotated dropped log: {error}; event kept for retry\n"
-            ));
-            write_stderr(&line);
-            return false;
+            let current_size = match self.refresh_if_rotated(path, &mut writer) {
+                Ok(size) => size,
+                Err(error) => {
+                    drop(writer);
+                    write_stderr(&format!(
+                        "log-notify: cannot reopen rotated dropped log: {error}; event kept for retry\n"
+                    ));
+                    write_stderr(&line);
+                    return false;
+                }
+            };
+            if self.policy.should_rotate(current_size, line.len())
+                && let Err(error) = self.rotate(path, &mut writer)
+            {
+                write_stderr(&format!(
+                    "log-notify: cannot rotate dropped log: {error}; appending to the current file\n"
+                ));
+            }
         }
         match &mut *writer {
             DroppedWriter::File(file) => {
@@ -169,8 +223,9 @@ impl DroppedLog {
 
     /// Follow a renamed or recreated dropped log. `logrotate` without
     /// `copytruncate` leaves the old inode unlinked; new records must go to the
-    /// new file or they can be deleted with the old one.
-    fn refresh_if_rotated(&self, path: &Path, writer: &mut DroppedWriter) -> io::Result<()> {
+    /// new file or they can be deleted with the old one. Returns the current
+    /// size of the log file.
+    fn refresh_if_rotated(&self, path: &Path, writer: &mut DroppedWriter) -> io::Result<u64> {
         let metadata = fs::metadata(path)?;
         if !metadata.is_file() {
             return Err(io::Error::new(
@@ -180,9 +235,8 @@ impl DroppedLog {
         }
         let current = (metadata.dev(), metadata.ino());
         if self.identity() == Some(current) {
-            return Ok(());
+            return Ok(metadata.len());
         }
-        let existed = path.exists();
         let file = open_file(path)?;
         let metadata = file.metadata()?;
         if !metadata.is_file() {
@@ -192,17 +246,94 @@ impl DroppedLog {
             ));
         }
         file.set_permissions(Permissions::from_mode(0o600))?;
-        if !existed {
-            sync_parent(path);
-        }
         *writer = DroppedWriter::File(BufWriter::new(file));
         *self
             .identity
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             Some((metadata.dev(), metadata.ino()));
+        Ok(metadata.len())
+    }
+
+    /// Rotate the dropped-event log: shift backups (or truncate when no
+    /// backups are configured) and reopen the fresh log. On failure the writer
+    /// is left usable where possible and the caller keeps appending with a
+    /// warning; a dropped event must not be lost because rotation failed.
+    fn rotate(&self, path: &Path, writer: &mut DroppedWriter) -> io::Result<()> {
+        let DroppedWriter::File(file) = writer else {
+            return Ok(());
+        };
+        file.flush()?;
+        if self.policy.backups == 0 {
+            let file = OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .mode(0o600)
+                .custom_flags(
+                    (rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::NOFOLLOW)
+                        .bits()
+                        .cast_signed(),
+                )
+                .open(path)?;
+            file.set_permissions(Permissions::from_mode(0o600))?;
+            file.sync_all()?;
+            return Ok(());
+        }
+
+        let oldest = backup_path(path, self.policy.backups);
+        match fs::remove_file(&oldest) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        for index in (1..self.policy.backups).rev() {
+            let from = backup_path(path, index);
+            let to = backup_path(path, index + 1);
+            match fs::rename(&from, &to) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+
+        let first = backup_path(path, 1);
+        fs::rename(path, &first)?;
+        let file = match open_file(path) {
+            Ok(file) => file,
+            Err(error) => {
+                let _ = fs::rename(&first, path);
+                return Err(error);
+            }
+        };
+        if let Err(error) = file.set_permissions(Permissions::from_mode(0o600)) {
+            drop(file);
+            let _ = fs::rename(&first, path);
+            return Err(error);
+        }
+        let metadata = match file.metadata() {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                drop(file);
+                let _ = fs::remove_file(path);
+                let _ = fs::rename(&first, path);
+                return Err(error);
+            }
+        };
+        *writer = DroppedWriter::File(BufWriter::new(file));
+        *self
+            .identity
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((metadata.dev(), metadata.ino()));
+        sync_parent(path);
         Ok(())
     }
+}
+
+fn backup_path(path: &Path, index: usize) -> PathBuf {
+    let mut name = OsString::from(path.as_os_str());
+    name.push(format!(".{index}"));
+    PathBuf::from(name)
 }
 
 fn open_file(path: &Path) -> io::Result<File> {

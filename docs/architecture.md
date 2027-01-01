@@ -80,8 +80,9 @@ second implementation that prints events to stdout and never starts the worker.
 
 1. Parse CLI. Unknown flags are usage errors.
 2. Resolve config path: explicit `--config`, else
-   `/etc/log-notify/log-notify.toml`, else
-   `~/.config/log-notify/log-notify.toml`.
+   `$XDG_CONFIG_HOME/log-notify/log-notify.toml` (or
+   `~/.config/log-notify/log-notify.toml`), else
+   `/etc/log-notify/log-notify.toml`.
 3. Read and parse TOML.
 4. Validate schema, queue capacities (`1..=100`), and compile every regex. On
    failure: print file, line, and reason to stderr; exit non-zero. Do not start
@@ -90,8 +91,9 @@ second implementation that prints events to stdout and never starts the worker.
    `$XDG_RUNTIME_DIR` is unset, use `/run/user/<uid>` when it exists; otherwise
    exit with a clear error. A held lock makes the second instance exit non-zero.
 6. Open the dropped-event log at `general.dropped_log`, default
-   `/var/log/log-notify.log`. On failure, warn once on stderr and use stderr as
-   the dropped-event sink. This is not fatal.
+   `$XDG_STATE_HOME/log-notify/dropped.log` (or
+   `~/.local/state/log-notify/dropped.log`). On failure, warn once on stderr and
+   use stderr as the dropped-event sink. This is not fatal.
 7. Open each enabled source and stat it. Record dev/inode and set offset to the
    current size.
    - Missing path: warn, watch the nearest existing ancestor directory for
@@ -281,7 +283,8 @@ Per-source, monotonic clock, no persistence.
 
 ### Dropped-event log
 
-- Path: `general.dropped_log`, default `/var/log/log-notify.log`.
+- Path: `general.dropped_log`, default `$XDG_STATE_HOME/log-notify/dropped.log`
+  (fallback `~/.local/state/log-notify/dropped.log`).
 - One line per drop: timestamp, source path, reason, summary, body.
 - Each record is flushed and fsynced before the queue removes the event.
 - Newlines and control characters in the body are replaced with spaces so one
@@ -414,8 +417,10 @@ Service lifecycle:
   are guards, not a substitute for installing the unit as a user service.
 - A worker panic wakes the main loop, exits non-zero, and lets the service
   manager restart it. Config errors still hit the unit start limit.
-- The daemon never rotates logs. The service manager may own the dropped-event
-  log file, but rotation and retention remain external.
+- The daemon self-rotates the dropped-event log by size
+  (`dropped_log_max_bytes`, `dropped_log_backups`; backups `.1`..`.N`, mode
+  `0600`). Monitored logs are never rotated by the daemon; external rotation is
+  detected via copytruncate/inode replacement.
 
 The shipped default dropped-event path, `/var/log/log-notify.log`, is usually
 not writable by a user service. Installers should set `general.dropped_log` to
@@ -436,5 +441,5 @@ stderr, which the service manager captures.
 - v0.2.6 (done): durable `pending`/`inflight` queue state; crash-uncertain
   events are logged as `delivery_unconfirmed` and not retried.
 - Downstream: FeralOS aports package and user dinit unit.
-- Not planned: database, log-history replay, or log rotation. Rotation belongs
-  to `logrotate` or the service manager.
+- Not planned: database, log-history replay, or rotation of monitored logs.
+  (The dropped-event log self-rotates by size.)

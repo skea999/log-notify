@@ -66,7 +66,7 @@
 log-notify [--config PATH] [--dry-run] [--once] [--verbose] [--version]
 ```
 
-- `--config` default `/etc/log-notify/log-notify.toml`, then `~/.config/log-notify/log-notify.toml` if the first is absent.
+- `--config` default `$XDG_CONFIG_HOME/log-notify/log-notify.toml` (or `~/.config/log-notify/log-notify.toml`), then `/etc/log-notify/log-notify.toml` if the user file is absent.
 - `--dry-run`: everything runs, matched events print to stdout instead of notifying (pattern testing).
 - `--once`: exit after the first match (scripting/testing).
 - Config validation failure at startup = exit non-zero with a precise message (file, line, reason). Fail LOUD — silent misconfiguration is the worst failure mode for a security notifier.
@@ -77,6 +77,8 @@ log-notify [--config PATH] [--dry-run] [--once] [--verbose] [--version]
 # /etc/log-notify/log-notify.toml
 [general]
 line_cap_bytes = 8192
+dropped_log_max_bytes = 1048576
+dropped_log_backups = 3
 
 [[source]]
 path = "/var/log/fail2ban.log"

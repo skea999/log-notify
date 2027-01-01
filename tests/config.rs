@@ -3,15 +3,18 @@
 use std::path::{Path, PathBuf};
 
 use log_notify::config::{
-    Config, ConfigError, DEFAULT_LINE_CAP_BYTES, DEFAULT_QUEUE_CAPACITY, MAX_LINE_CAP_BYTES,
-    MAX_QUEUE_CAPACITY, SYSTEM_CONFIG_PATH, Urgency, default_paths, load, load_from,
-    resolve_default_dropped_log,
+    Config, ConfigError, DEFAULT_DROPPED_LOG_BACKUPS, DEFAULT_DROPPED_LOG_MAX_BYTES,
+    DEFAULT_LINE_CAP_BYTES, DEFAULT_QUEUE_CAPACITY, MAX_DROPPED_LOG_BACKUPS,
+    MAX_DROPPED_LOG_MAX_BYTES, MAX_LINE_CAP_BYTES, MAX_QUEUE_CAPACITY, SYSTEM_CONFIG_PATH, Urgency,
+    default_paths, load, load_from, resolve_default_dropped_log,
 };
 
 const FULL_CONFIG: &str = r#"
 [general]
 line_cap_bytes = 4096
 dropped_log = "/var/log/custom-dropped.log"
+dropped_log_max_bytes = 2048
+dropped_log_backups = 2
 
 [[source]]
 path = "/var/log/fail2ban.log"
@@ -38,6 +41,8 @@ fn parses_all_fields_and_preserves_source_order() {
         config.general.dropped_log,
         PathBuf::from("/var/log/custom-dropped.log")
     );
+    assert_eq!(config.general.dropped_log_max_bytes, 2048);
+    assert_eq!(config.general.dropped_log_backups, 2);
     assert_eq!(config.sources.len(), 2);
     assert_eq!(
         config.sources[0].path,
@@ -65,6 +70,14 @@ summary = "s"
 
     assert_eq!(config.general.line_cap_bytes, DEFAULT_LINE_CAP_BYTES);
     assert_eq!(config.general.dropped_log, resolve_default_dropped_log());
+    assert_eq!(
+        config.general.dropped_log_max_bytes,
+        DEFAULT_DROPPED_LOG_MAX_BYTES
+    );
+    assert_eq!(
+        config.general.dropped_log_backups,
+        DEFAULT_DROPPED_LOG_BACKUPS
+    );
     let source = &config.sources[0];
     assert_eq!(source.urgency, Urgency::Normal);
     assert_eq!(source.cooldown_secs, 0);
@@ -449,8 +462,82 @@ summary = "s"
 }
 
 #[test]
-fn default_paths_start_with_system_config() {
+fn default_paths_end_with_system_config() {
     let paths = default_paths();
 
-    assert_eq!(paths[0], PathBuf::from(SYSTEM_CONFIG_PATH));
+    assert_eq!(paths.last(), Some(&PathBuf::from(SYSTEM_CONFIG_PATH)));
+}
+
+#[test]
+fn accepts_zero_and_max_dropped_log_rotation_values() {
+    let text = r#"
+[general]
+dropped_log_max_bytes = 0
+dropped_log_backups = 0
+
+[[source]]
+path = "/var/log/a.log"
+pattern = "x"
+summary = "s"
+"#;
+    let config = Config::parse(Path::new("test.toml"), text).expect("disabled rotation");
+    assert_eq!(config.general.dropped_log_max_bytes, 0);
+    assert_eq!(config.general.dropped_log_backups, 0);
+
+    let text = format!(
+        r#"
+[general]
+dropped_log_max_bytes = {MAX_DROPPED_LOG_MAX_BYTES}
+dropped_log_backups = {MAX_DROPPED_LOG_BACKUPS}
+
+[[source]]
+path = "/var/log/a.log"
+pattern = "x"
+summary = "s"
+"#
+    );
+    let config = Config::parse(Path::new("test.toml"), &text).expect("max rotation");
+    assert_eq!(
+        config.general.dropped_log_max_bytes,
+        MAX_DROPPED_LOG_MAX_BYTES
+    );
+    assert_eq!(config.general.dropped_log_backups, MAX_DROPPED_LOG_BACKUPS);
+}
+
+#[test]
+fn rejects_dropped_log_max_bytes_above_max() {
+    let text = format!(
+        r#"
+[general]
+dropped_log_max_bytes = {}
+
+[[source]]
+path = "/var/log/a.log"
+pattern = "x"
+summary = "s"
+"#,
+        MAX_DROPPED_LOG_MAX_BYTES + 1
+    );
+    let err = Config::parse(Path::new("test.toml"), &text).expect_err("max bytes too large");
+    assert!(matches!(err, ConfigError::Validation { .. }));
+    assert!(format!("{err}").contains("dropped_log_max_bytes"));
+}
+
+#[test]
+fn rejects_dropped_log_backups_above_max() {
+    let text = format!(
+        r#"
+[general]
+dropped_log_backups = {}
+
+[[source]]
+path = "/var/log/a.log"
+pattern = "x"
+summary = "s"
+"#,
+        MAX_DROPPED_LOG_BACKUPS + 1
+    );
+    let err = Config::parse(Path::new("test.toml"), &text).expect_err("backups too large");
+    assert!(matches!(err, ConfigError::Validation { .. }));
+    assert!(format!("{err}").contains("dropped_log_backups"));
 }

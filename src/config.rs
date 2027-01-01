@@ -4,6 +4,7 @@
 //! startup. Errors carry the config file, line, and reason.
 
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 
@@ -50,6 +51,14 @@ pub fn resolve_default_dropped_log() -> PathBuf {
 pub const DEFAULT_QUEUE_CAPACITY: usize = 10;
 /// Maximum pending notification capacity per source.
 pub const MAX_QUEUE_CAPACITY: usize = 100;
+/// Default dropped-event log rotation threshold in bytes (1 MiB); 0 disables rotation.
+pub const DEFAULT_DROPPED_LOG_MAX_BYTES: usize = 1_048_576;
+/// Maximum allowed dropped-event log rotation threshold in bytes (64 MiB).
+pub const MAX_DROPPED_LOG_MAX_BYTES: usize = 67_108_864;
+/// Default number of rotated dropped-event log backups to keep.
+pub const DEFAULT_DROPPED_LOG_BACKUPS: usize = 3;
+/// Maximum allowed number of rotated dropped-event log backups.
+pub const MAX_DROPPED_LOG_BACKUPS: usize = 10;
 /// System-wide config path.
 pub const SYSTEM_CONFIG_PATH: &str = "/etc/log-notify/log-notify.toml";
 
@@ -69,6 +78,12 @@ pub struct General {
     pub line_cap_bytes: usize,
     /// File for undeliverable and overflow events.
     pub dropped_log: PathBuf,
+    /// Rotate the dropped-event log before a write would exceed this size;
+    /// 0 disables rotation.
+    pub dropped_log_max_bytes: usize,
+    /// Rotated dropped-event log backups to keep (`.1` newest .. `.N` oldest);
+    /// 0 truncates in place without backups.
+    pub dropped_log_backups: usize,
 }
 
 /// One configured log source.
@@ -214,6 +229,44 @@ impl Config {
             None => resolve_default_dropped_log(),
         };
 
+        let dropped_log_max_bytes = match general.dropped_log_max_bytes {
+            Some(spanned) => {
+                let span = spanned.span();
+                let value = spanned.into_inner();
+                if value > MAX_DROPPED_LOG_MAX_BYTES {
+                    return Err(validation(
+                        path,
+                        text,
+                        span,
+                        format!(
+                            "general.dropped_log_max_bytes must be 0 (disabled) or between 1 and {MAX_DROPPED_LOG_MAX_BYTES}"
+                        ),
+                    ));
+                }
+                value
+            }
+            None => DEFAULT_DROPPED_LOG_MAX_BYTES,
+        };
+
+        let dropped_log_backups = match general.dropped_log_backups {
+            Some(spanned) => {
+                let span = spanned.span();
+                let value = spanned.into_inner();
+                if value > MAX_DROPPED_LOG_BACKUPS {
+                    return Err(validation(
+                        path,
+                        text,
+                        span,
+                        format!(
+                            "general.dropped_log_backups must be between 0 and {MAX_DROPPED_LOG_BACKUPS}"
+                        ),
+                    ));
+                }
+                value
+            }
+            None => DEFAULT_DROPPED_LOG_BACKUPS,
+        };
+
         if raw.sources.is_empty() {
             return Err(validation(
                 path,
@@ -349,6 +402,8 @@ impl Config {
             general: General {
                 line_cap_bytes,
                 dropped_log,
+                dropped_log_max_bytes,
+                dropped_log_backups,
             },
             sources,
         })
@@ -364,14 +419,50 @@ pub fn load(path: &Path) -> Result<Config, ConfigError> {
     Config::parse(path, &text)
 }
 
-/// Paths tried when `--config` is not given.
+/// Resolve the user configuration home: absolute `$XDG_CONFIG_HOME`, else
+/// `$HOME/.config`; `None` when neither is usable.
+fn user_config_home_from(xdg_config_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    if let Some(config_home) = xdg_config_home
+        && !config_home.is_empty()
+    {
+        let config_home = PathBuf::from(config_home);
+        if config_home.is_absolute() {
+            return Some(config_home);
+        }
+    }
+    if let Some(home) = home
+        && !home.is_empty()
+    {
+        return Some(PathBuf::from(home).join(".config"));
+    }
+    None
+}
+
+fn user_config_home() -> Option<PathBuf> {
+    let xdg_config_home = std::env::var_os("XDG_CONFIG_HOME");
+    let home = std::env::var_os("HOME");
+    user_config_home_from(xdg_config_home.as_deref(), home.as_deref())
+}
+
+/// Default config lookup paths, highest precedence first: the user override
+/// under `$XDG_CONFIG_HOME/log-notify/log-notify.toml` (or
+/// `$HOME/.config/log-notify/log-notify.toml`), then the system default
+/// `/etc/log-notify/log-notify.toml`.
+fn default_paths_for(user_config_home: Option<&Path>) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Some(config_home) = user_config_home {
+        paths.push(config_home.join("log-notify/log-notify.toml"));
+    }
+    paths.push(PathBuf::from(SYSTEM_CONFIG_PATH));
+    paths
+}
+
+/// Paths tried when `--config` is not given: user override first, then the
+/// system default.
 #[must_use]
 pub fn default_paths() -> Vec<PathBuf> {
-    let mut paths = vec![PathBuf::from(SYSTEM_CONFIG_PATH)];
-    if let Some(home) = std::env::var_os("HOME") {
-        paths.push(PathBuf::from(home).join(".config/log-notify/log-notify.toml"));
-    }
-    paths
+    let user_config_home = user_config_home();
+    default_paths_for(user_config_home.as_deref())
 }
 
 /// Resolve the first existing default config path.
@@ -485,6 +576,10 @@ struct RawGeneral {
     line_cap_bytes: Option<Spanned<usize>>,
     #[serde(default)]
     dropped_log: Option<Spanned<String>>,
+    #[serde(default)]
+    dropped_log_max_bytes: Option<Spanned<usize>>,
+    #[serde(default)]
+    dropped_log_backups: Option<Spanned<usize>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -498,4 +593,61 @@ struct RawSource {
     cooldown_secs: Option<Spanned<u64>>,
     queue_capacity: Option<Spanned<usize>>,
     enabled: Option<Spanned<bool>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_paths_for_prefers_user_override_then_system() {
+        let paths = default_paths_for(Some(Path::new("/home/user/.config")));
+        assert_eq!(
+            paths,
+            vec![
+                PathBuf::from("/home/user/.config/log-notify/log-notify.toml"),
+                PathBuf::from(SYSTEM_CONFIG_PATH),
+            ]
+        );
+    }
+
+    #[test]
+    fn default_paths_for_without_user_home_uses_system_only() {
+        assert_eq!(
+            default_paths_for(None),
+            vec![PathBuf::from(SYSTEM_CONFIG_PATH)]
+        );
+    }
+
+    #[test]
+    fn user_config_home_uses_absolute_xdg_config_home() {
+        let home =
+            user_config_home_from(Some(OsStr::new("/x/cfg")), Some(OsStr::new("/home/user")));
+        assert_eq!(home, Some(PathBuf::from("/x/cfg")));
+    }
+
+    #[test]
+    fn user_config_home_falls_back_to_home_config() {
+        assert_eq!(
+            user_config_home_from(None, Some(OsStr::new("/home/user"))),
+            Some(PathBuf::from("/home/user/.config"))
+        );
+        assert_eq!(
+            user_config_home_from(Some(OsStr::new("relative")), Some(OsStr::new("/home/user"))),
+            Some(PathBuf::from("/home/user/.config"))
+        );
+        assert_eq!(
+            user_config_home_from(Some(OsStr::new("")), Some(OsStr::new("/home/user"))),
+            Some(PathBuf::from("/home/user/.config"))
+        );
+    }
+
+    #[test]
+    fn user_config_home_none_without_usable_env() {
+        assert_eq!(user_config_home_from(None, None), None);
+        assert_eq!(
+            user_config_home_from(Some(OsStr::new("rel")), Some(OsStr::new(""))),
+            None
+        );
+    }
 }

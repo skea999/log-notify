@@ -11,7 +11,7 @@ mod util;
 mod worker;
 
 pub use backend::{DryRunNotifier, ZbusNotifier};
-pub use dropped::DroppedLog;
+pub use dropped::{DroppedLog, DroppedLogPolicy};
 pub use queue::{EventQueue, QueueError};
 pub use types::{DropReason, DroppedEvent, NotificationEvent, Notifier, NotifyError};
 /// Sanitize one line for stderr/journal output.

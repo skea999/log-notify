@@ -14,8 +14,8 @@ use std::time::Duration;
 use common::TestDir;
 use log_notify::config::Urgency;
 use log_notify::notify::{
-    Delivery, DeliveryState, DropReason, DroppedEvent, DroppedLog, EventQueue, NotificationEvent,
-    Notifier, NotifyError, QueueError, Sleep, Worker, deliver_event,
+    Delivery, DeliveryState, DropReason, DroppedEvent, DroppedLog, DroppedLogPolicy, EventQueue,
+    NotificationEvent, Notifier, NotifyError, QueueError, Sleep, Worker, deliver_event,
 };
 
 type Calls = Arc<Mutex<Vec<(usize, u32)>>>;
@@ -722,6 +722,120 @@ fn dropped_log_rotation_gap_returns_false_and_recovers() {
     let current = fs::read_to_string(&path).expect("read the new log");
     assert!(current.contains("after-recovery"), "{current}");
     assert!(!current.contains("lost-gap"), "{current}");
+}
+
+fn dropped_event(summary: &str) -> DroppedEvent {
+    DroppedEvent {
+        event: event(0, summary),
+        reason: DropReason::NotifyFailed,
+        detail: None,
+    }
+}
+
+#[test]
+fn dropped_log_self_rotates_and_shifts_backups() {
+    let dir = TestDir::new("notify");
+    let path = dir.file("dropped.log");
+    let dropped = DroppedLog::open_with_policy(
+        &path,
+        DroppedLogPolicy {
+            max_bytes: 1,
+            backups: 2,
+        },
+    )
+    .secure();
+    for marker in ["one", "two", "three", "four"] {
+        assert!(dropped.log(&dropped_event(marker)));
+    }
+
+    let current = read_log(&path);
+    assert!(current.contains("four"), "{current}");
+    assert!(!current.contains("three"), "{current}");
+    let first = dir.file("dropped.log.1");
+    let second = dir.file("dropped.log.2");
+    let third = dir.file("dropped.log.3");
+    assert!(first.exists());
+    assert!(second.exists());
+    assert!(!third.exists());
+    let newer = read_log(&first);
+    assert!(newer.contains("three"), "{newer}");
+    assert!(!newer.contains("two"), "{newer}");
+    let older = read_log(&second);
+    assert!(older.contains("two"), "{older}");
+    assert!(!older.contains("one"), "{older}");
+    for file in [&path, &first, &second] {
+        let mode = fs::metadata(file).expect("metadata").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "{}", file.display());
+    }
+}
+
+#[test]
+fn dropped_log_zero_backups_truncates_in_place() {
+    let dir = TestDir::new("notify");
+    let path = dir.file("dropped.log");
+    let dropped = DroppedLog::open_with_policy(
+        &path,
+        DroppedLogPolicy {
+            max_bytes: 1,
+            backups: 0,
+        },
+    )
+    .secure();
+    assert!(dropped.log(&dropped_event("first")));
+    assert!(dropped.log(&dropped_event("second")));
+
+    let current = read_log(&path);
+    assert!(current.contains("second"), "{current}");
+    assert!(!current.contains("first"), "{current}");
+    assert!(!dir.file("dropped.log.1").exists());
+}
+
+#[test]
+fn dropped_log_zero_max_bytes_disables_rotation() {
+    let dir = TestDir::new("notify");
+    let path = dir.file("dropped.log");
+    let dropped = DroppedLog::open_with_policy(
+        &path,
+        DroppedLogPolicy {
+            max_bytes: 0,
+            backups: 2,
+        },
+    )
+    .secure();
+    assert!(dropped.log(&dropped_event("first")));
+    assert!(dropped.log(&dropped_event("second")));
+
+    let current = read_log(&path);
+    assert!(current.contains("first"), "{current}");
+    assert!(current.contains("second"), "{current}");
+    assert!(!dir.file("dropped.log.1").exists());
+}
+
+#[test]
+fn dropped_log_rotates_a_preexisting_oversized_file_before_the_next_write() {
+    let dir = TestDir::new("notify");
+    let path = dir.file("dropped.log");
+    fs::write(
+        &path,
+        b"preexisting record
+",
+    )
+    .expect("seed dropped log");
+    let dropped = DroppedLog::open_with_policy(
+        &path,
+        DroppedLogPolicy {
+            max_bytes: 1,
+            backups: 1,
+        },
+    )
+    .secure();
+    assert!(dropped.log(&dropped_event("new")));
+
+    let current = read_log(&path);
+    assert!(current.contains("new"), "{current}");
+    assert!(!current.contains("preexisting"), "{current}");
+    let rotated = read_log(&dir.file("dropped.log.1"));
+    assert!(rotated.contains("preexisting"), "{rotated}");
 }
 
 #[test]

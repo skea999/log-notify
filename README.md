@@ -98,7 +98,10 @@ install -Dm644 config/log-notify.toml ~/.config/log-notify/log-notify.toml
 ```
 
 The default config is installed to `/etc/log-notify/log-notify.toml` on
-FeralOS. Use `--config` to point at another file.
+FeralOS. A per-user override at `$XDG_CONFIG_HOME/log-notify/log-notify.toml`
+(or `~/.config/log-notify/log-notify.toml`) takes precedence; copy the system
+default there to customize, and remove it to return to the system default.
+Use `--config` to point at another file explicitly.
 
 ## Nix
 
@@ -134,7 +137,7 @@ log-notify [--config PATH] [--dry-run] [--once] [--verbose] [--version]
 
 | Flag | Behavior |
 |------|----------|
-| `--config PATH` | Use this config file. Without it, try `/etc/log-notify/log-notify.toml`, then `~/.config/log-notify/log-notify.toml`. |
+| `--config PATH` | Use this config file. Without it, try `$XDG_CONFIG_HOME/log-notify/log-notify.toml` (or `~/.config/log-notify/log-notify.toml`), then `/etc/log-notify/log-notify.toml`. |
 | `--dry-run` | Run normally, but print matched events to stdout instead of sending notifications. Useful for pattern testing. |
 | `--once` | Exit after the first match. In normal mode, wait for its delivery outcome before exiting. Useful for scripts and tests. |
 | `--verbose` | Add tail-debug lines to stderr. |
@@ -171,6 +174,8 @@ a log format changes later, fix only the config file.
 
 [general]
 line_cap_bytes = 8192
+dropped_log_max_bytes = 1048576
+dropped_log_backups = 3
 
 [[source]]
 path = "/var/log/auth.log"
@@ -259,6 +264,8 @@ General fields:
 |-------|---------|-------------|
 | `general.line_cap_bytes` | `8192` | Maximum bytes per line, `1..=1048576`. Longer lines are capped before matching. |
 | `general.dropped_log` | `$XDG_STATE_HOME/log-notify/dropped.log`, falling back to `~/.local/state/log-notify/dropped.log` | Optional absolute file for dropped events. If unwritable, the daemon logs one warning to stderr and falls back to stderr. |
+| `general.dropped_log_max_bytes` | `1048576` (1 MiB) | Rotate the dropped-event log before an append would exceed this size; `0` disables rotation. |
+| `general.dropped_log_backups` | `3` | Rotated dropped-event log backups to keep (`.1` newest .. `.N` oldest); `0` truncates in place without backups. |
 
 ### Notification urgency
 
@@ -323,13 +330,13 @@ The ID resets after a delivery failure or when the source is removed.
 - **Dropped events.** Written to `general.dropped_log`, default
   `$XDG_STATE_HOME/log-notify/dropped.log` (falling back to
   `~/.local/state/log-notify/dropped.log`), one line each. Each record is
-  flushed and fsynced before the event leaves the queue. The daemon does not
-  rotate it; configure external `logrotate` for retention. The file is mode
-  `0600`; symlinks and non-regular files are rejected. If it is not writable or
-  cannot be secured, the daemon warns once and uses stderr. If an append fails,
-  the line also goes to stderr and the event stays queued as `drop_pending` for
-  the next start. If the log is renamed or recreated, the next record reopens
-  the new file and reapplies mode `0600`.
+  flushed and fsynced before the event leaves the queue. The daemon self-rotates
+  this file by size (`general.dropped_log_max_bytes`, `general.dropped_log_backups`).
+  The file is mode `0600`; symlinks and non-regular files are rejected. If it is
+  not writable or cannot be secured, the daemon warns once and uses stderr. If
+  an append fails, the line also goes to stderr and the event stays queued as
+  `drop_pending` for the next start. If the log is renamed or recreated
+  externally, the next record reopens the new file and reapplies mode `0600`.
 - **No log replay.** Startup starts each source at the current end of file;
   pre-start log content is not replayed. A matching line read but not yet
   enqueued when the process dies is therefore not recorded. Closing that window
@@ -351,27 +358,18 @@ The ID resets after a delivery failure or when the source is removed.
 
 ## Log rotation
 
-Log rotation is not the application's job. Use `logrotate`, the service manager,
-or the tool that owns the log file.
-
-- Monitored logs: `log-notify` handles copytruncate and inode replacement after
-  the external rotation. It does not rename, truncate, compress, or delete them.
-- Dropped-event log: `log-notify` only appends. Configure a separate `logrotate`
-  rule for the resolved dropped-event path (`~/.local/state/log-notify/dropped.log`
-  with the default config).
-
-Example:
-
-```text
-/home/user/.local/state/log-notify/dropped.log {
-    weekly
-    rotate 4
-    compress
-    missingok
-    notifempty
-    copytruncate
-}
-```
+- Monitored logs: rotation is external. `log-notify` handles copytruncate and
+  inode replacement after the external rotation. It does not rename, truncate,
+  compress, or delete monitored logs.
+- Dropped-event log: self-rotated by size. Before an append that would exceed
+  `general.dropped_log_max_bytes` (default `1048576`), the daemon shifts
+  `dropped.log` to `dropped.log.1`, shifts older backups up to
+  `general.dropped_log_backups` (default `3`; oldest dropped), and reopens a
+  fresh mode `0600` file. `dropped_log_backups = 0` truncates in place with no
+  backups; `dropped_log_max_bytes = 0` disables rotation. Rotation is per-user
+  and needs no root or external `logrotate`. If rotation fails, a warning is
+  logged and the event is still appended so dropped events are not lost.
+  External rename/replace is still detected on the next write.
 
 ## Compatibility
 
@@ -383,8 +381,8 @@ on a specific desktop environment, notification theme, or compositor.
 - No notification replay from the logs. Pending notifications persist in a JSON
   queue, but pre-start log history is never replayed.
 - No database. The queue is one atomic JSON file.
-- No log rotation, compression, or deletion. That belongs to `logrotate` or the
-  service manager.
+- No compression or deletion of rotated backups; kept backups are bounded by
+  `general.dropped_log_backups`. Monitored logs stay externally rotated.
 - No GUI.
 - No log storage or indexing.
 - No filtering beyond per-line regex.

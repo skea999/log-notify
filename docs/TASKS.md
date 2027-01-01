@@ -76,8 +76,7 @@ None.
 
 ## Out of scope
 
-- Log rotation, compression, or deletion. `logrotate` or the service manager owns
-  this for both monitored logs and the dropped-event log.
+- Compression/deletion of rotated dropped-event backups or rotation of monitored logs (the dropped-event log self-rotates by size).
 
 ## Known Issues
 

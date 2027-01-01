@@ -2,6 +2,11 @@
 
 [general]
 line_cap_bytes = 8192
+# Dropped-event log self-rotation (size-based, user-owned state log).
+# dropped_log_max_bytes = 0 disables rotation; dropped_log_backups = 0
+# truncates in place without keeping rotated copies.
+dropped_log_max_bytes = 1048576
+dropped_log_backups = 3
 
 [[source]]
 path = "/var/log/auth.log"

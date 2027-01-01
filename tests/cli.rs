@@ -413,3 +413,103 @@ fn second_instance_fails() {
     let (status, _stdout, stderr) = wait_with_timeout(first, Duration::from_secs(10));
     assert!(status.success(), "{stderr}");
 }
+
+fn write_user_config(dir: &TestDir, base: &std::path::Path, summary: &str) -> std::path::PathBuf {
+    let log = dir.file("app.log");
+    fs::write(&log, b"").expect("create log");
+    let config_dir = base.join("log-notify");
+    fs::create_dir_all(&config_dir).expect("create config dir");
+    let config = config_dir.join("log-notify.toml");
+    let dropped = dir.file("dropped.log");
+    let text = format!(
+        r#"
+[general]
+line_cap_bytes = 8192
+dropped_log = "{}"
+
+[[source]]
+path = "{}"
+pattern = "FOUND$"
+summary = "{}"
+body = "{{line}}"
+urgency = "critical"
+"#,
+        dropped.display(),
+        log.display(),
+        summary
+    );
+    fs::write(&config, text).expect("write user config");
+    config
+}
+
+#[test]
+fn xdg_config_home_user_config_overrides_default_lookup() {
+    let dir = TestDir::new("cli");
+    let xdg = dir.file("xdg");
+    write_user_config(&dir, &xdg, "from-xdg");
+    let log = dir.file("app.log");
+
+    let child = Command::new(env!("CARGO_BIN_EXE_log-notify"))
+        .args(["--dry-run", "--once"])
+        .env("XDG_CONFIG_HOME", &xdg)
+        .env("HOME", dir.path())
+        .env("XDG_RUNTIME_DIR", dir.path())
+        .env("XDG_STATE_HOME", dir.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn binary");
+    thread::sleep(Duration::from_millis(750));
+    append(&log, b"FOUND\n");
+    let (status, stdout, stderr) = wait_with_timeout(child, Duration::from_secs(10));
+    assert!(status.success(), "{stderr}");
+    assert!(stdout.contains("from-xdg"), "{stdout}");
+}
+
+#[test]
+fn home_config_overrides_default_lookup_without_xdg_config_home() {
+    let dir = TestDir::new("cli");
+    let home = dir.file("home");
+    write_user_config(&dir, &home.join(".config"), "from-home");
+    let log = dir.file("app.log");
+
+    let child = Command::new(env!("CARGO_BIN_EXE_log-notify"))
+        .args(["--dry-run", "--once"])
+        .env_remove("XDG_CONFIG_HOME")
+        .env("HOME", &home)
+        .env("XDG_RUNTIME_DIR", dir.path())
+        .env("XDG_STATE_HOME", dir.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn binary");
+    thread::sleep(Duration::from_millis(750));
+    append(&log, b"FOUND\n");
+    let (status, stdout, stderr) = wait_with_timeout(child, Duration::from_secs(10));
+    assert!(status.success(), "{stderr}");
+    assert!(stdout.contains("from-home"), "{stdout}");
+}
+
+#[test]
+fn invalid_user_config_fails_loud_naming_the_user_path() {
+    let dir = TestDir::new("cli");
+    let xdg = dir.file("xdg");
+    let config_dir = xdg.join("log-notify");
+    fs::create_dir_all(&config_dir).expect("create config dir");
+    let config = config_dir.join("log-notify.toml");
+    fs::write(&config, b"[general\n").expect("write invalid config");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_log-notify"))
+        .env("XDG_CONFIG_HOME", &xdg)
+        .env("HOME", dir.path())
+        .env("XDG_RUNTIME_DIR", dir.path())
+        .env("XDG_STATE_HOME", dir.path())
+        .output()
+        .expect("run binary");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(&config.display().to_string()),
+        "stderr should name the user config: {stderr}"
+    );
+}

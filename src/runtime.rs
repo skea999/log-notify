@@ -16,8 +16,8 @@ use crate::config::{self, Config};
 use crate::cooldown::CooldownSet;
 use crate::lock::Lock;
 use crate::notify::{
-    self, DeliveryState, DroppedLog, DryRunNotifier, EventQueue, NotificationEvent, Notifier,
-    QueueError, SystemSleep, Worker, ZbusNotifier, one_line,
+    self, DeliveryState, DroppedLog, DroppedLogPolicy, DryRunNotifier, EventQueue,
+    NotificationEvent, Notifier, QueueError, SystemSleep, Worker, ZbusNotifier, one_line,
 };
 use crate::watch::{ShutdownHandle, TailedLine, Wake, Watcher};
 
@@ -58,6 +58,13 @@ struct Server {
     worker: Worker,
 }
 
+fn dropped_policy(general: &config::General) -> DroppedLogPolicy {
+    DroppedLogPolicy {
+        max_bytes: general.dropped_log_max_bytes,
+        backups: general.dropped_log_backups,
+    }
+}
+
 impl Runtime {
     /// Load config, acquire the lock, and build the watcher and worker.
     pub fn new(
@@ -84,7 +91,10 @@ impl Runtime {
         let dropped = if options.dry_run {
             Arc::new(DroppedLog::stderr())
         } else {
-            let dropped = DroppedLog::open(&config.general.dropped_log);
+            let dropped = DroppedLog::open_with_policy(
+                &config.general.dropped_log,
+                dropped_policy(&config.general),
+            );
             if let Some(collision) = dropped_collision(&dropped, &paths) {
                 return Err(
                     format!("general.dropped_log aliases source {}", collision.display()).into(),
@@ -256,14 +266,21 @@ impl Runtime {
                     return;
                 }
                 let same_paths = new_paths == self.paths;
-                let same_dropped =
-                    new_config.general.dropped_log == self.config.general.dropped_log;
+                let same_dropped = new_config.general.dropped_log
+                    == self.config.general.dropped_log
+                    && new_config.general.dropped_log_max_bytes
+                        == self.config.general.dropped_log_max_bytes
+                    && new_config.general.dropped_log_backups
+                        == self.config.general.dropped_log_backups;
                 let same_capacities =
                     capacities(&new_config, &new_active) == capacities(&self.config, &self.active);
                 let new_dropped = if same_dropped || self.options.dry_run {
                     None
                 } else {
-                    let dropped = DroppedLog::open(&new_config.general.dropped_log);
+                    let dropped = DroppedLog::open_with_policy(
+                        &new_config.general.dropped_log,
+                        dropped_policy(&new_config.general),
+                    );
                     if let Some(collision) = dropped_collision(&dropped, &new_paths) {
                         eprintln!(
                             "log-notify: reload rejected: dropped log aliases source {}",

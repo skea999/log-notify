@@ -2,6 +2,26 @@
 
 All notable changes to this project are documented in this file (Keep a Changelog format, newest first). Policy: `.opencode/rules/workflow.md`.
 
+## [0.2.15] — 2027-01-01
+
+### Added
+
+- **Per-user config override (`$XDG_CONFIG_HOME` wins)**: default lookup now
+  tries `$XDG_CONFIG_HOME/log-notify/log-notify.toml` (absolute; fallback
+  `$HOME/.config/log-notify/log-notify.toml`) FIRST, then
+  `/etc/log-notify/log-notify.toml`. A user file overrides the packaged system
+  default; remove it to return to `/etc`. `--config` still overrides both.
+- **Self-rotation for the dropped-event log**: the user-owned
+  `dropped.log` under `$XDG_STATE_HOME` (not reachable by system `logrotate`)
+  is now size-rotated by the daemon. New `[general]` keys
+  `dropped_log_max_bytes` (default `1048576` = 1 MiB; `0` disables) and
+  `dropped_log_backups` (default `3`; `0` truncates without backups): before an
+  append would exceed the cap the file shifts to `.1`..`.N` (oldest dropped,
+  mode `0600`) and reopens fresh; external rotation is still detected; a failed
+  rotation logs a warning and appends anyway so dropped events are not lost.
+  Config validation bounds the new keys; shipped `config/log-notify.toml`
+  carries the defaults explicitly.
+
 ## [0.2.13] — 2026-12-21
 
 ### Fixed

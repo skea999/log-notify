@@ -6,8 +6,9 @@ Do not install these files as a root system service: root cannot notify the
 user session.
 
 All service files run `/usr/bin/log-notify` with the default config lookup:
-`/etc/log-notify/log-notify.toml`, then
-`~/.config/log-notify/log-notify.toml`.
+`$XDG_CONFIG_HOME/log-notify/log-notify.toml` (or
+`~/.config/log-notify/log-notify.toml`) first, then
+`/etc/log-notify/log-notify.toml`. A user file overrides the system default.
 
 ## Requirements
 
@@ -195,6 +196,7 @@ stderr. Non-regular files and symlinks are rejected. If the file cannot be
 opened, the daemon warns once and writes dropped events to stderr; tailing
 continues.
 
-Log rotation belongs to `logrotate` or the service manager. `log-notify` only
-appends to the dropped-event log and reacts to external rotation of monitored
-logs.
+The dropped-event log self-rotates by size (`general.dropped_log_max_bytes`,
+default 1 MiB; `general.dropped_log_backups`, default 3); no external
+`logrotate` rule is needed. Monitored logs stay externally rotated and
+`log-notify` reacts to their rotation.

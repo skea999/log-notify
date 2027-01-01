@@ -84,8 +84,7 @@ point, not a hard dependency.
 - Notification replay from log history.
 - A database; the queue is one JSON file.
 - Unread counters and cursor files for log history.
-- Log rotation, compression, or deletion. `logrotate` or the service manager owns
-  this for monitored logs and the dropped-event log.
+- Compression/deletion of rotated dropped-event backups or rotation of monitored logs (the dropped-event log self-rotates by size).
 - GUI or configuration editor.
 - Log storage, indexing, search, or central collection.
 - Filtering beyond per-line regex.

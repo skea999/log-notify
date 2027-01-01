@@ -20,9 +20,11 @@ We will use TOML parsed with `serde`. At startup the daemon:
 - validates template placeholders;
 - exits non-zero on any error with the config file, line, and reason.
 
-Path resolution is `--config`, then `/etc/log-notify/log-notify.toml`, then
-`~/.config/log-notify/log-notify.toml`. The schema has `[general]` with
-`line_cap_bytes` (default 8192) and repeated `[[source]]` tables with `path`,
+Path resolution is `--config`, then `$XDG_CONFIG_HOME/log-notify/log-notify.toml`
+(or `~/.config/log-notify/log-notify.toml`), then
+`/etc/log-notify/log-notify.toml` (user override wins). The schema has `[general]`
+with `line_cap_bytes` (default 8192), `dropped_log_max_bytes`,
+`dropped_log_backups`, and repeated `[[source]]` tables with `path`,
 `pattern`, `summary`, optional `body`, `urgency`, `cooldown_secs`, and `enabled`.
 
 ## Options
