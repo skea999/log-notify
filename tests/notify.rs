@@ -770,45 +770,33 @@ fn dropped_log_self_rotates_and_shifts_backups() {
 }
 
 #[test]
-fn dropped_log_zero_backups_truncates_in_place() {
+fn dropped_log_zero_policy_limits() {
     let dir = TestDir::new("notify");
-    let path = dir.file("dropped.log");
-    let dropped = DroppedLog::open_with_policy(
-        &path,
-        DroppedLogPolicy {
-            max_bytes: 1,
-            backups: 0,
-        },
-    )
-    .secure();
+    let truncated = dir.file("truncated.log");
+    let truncate_policy = DroppedLogPolicy {
+        max_bytes: 1,
+        backups: 0,
+    };
+    let dropped = DroppedLog::open_with_policy(&truncated, truncate_policy).secure();
     assert!(dropped.log(&dropped_event("first")));
     assert!(dropped.log(&dropped_event("second")));
-
-    let current = read_log(&path);
+    let current = read_log(&truncated);
     assert!(current.contains("second"), "{current}");
     assert!(!current.contains("first"), "{current}");
-    assert!(!dir.file("dropped.log.1").exists());
-}
+    assert!(!dir.file("truncated.log.1").exists());
 
-#[test]
-fn dropped_log_zero_max_bytes_disables_rotation() {
-    let dir = TestDir::new("notify");
-    let path = dir.file("dropped.log");
-    let dropped = DroppedLog::open_with_policy(
-        &path,
-        DroppedLogPolicy {
-            max_bytes: 0,
-            backups: 2,
-        },
-    )
-    .secure();
+    let unlimited = dir.file("unlimited.log");
+    let no_rotation = DroppedLogPolicy {
+        max_bytes: 0,
+        backups: 2,
+    };
+    let dropped = DroppedLog::open_with_policy(&unlimited, no_rotation).secure();
     assert!(dropped.log(&dropped_event("first")));
     assert!(dropped.log(&dropped_event("second")));
-
-    let current = read_log(&path);
+    let current = read_log(&unlimited);
     assert!(current.contains("first"), "{current}");
     assert!(current.contains("second"), "{current}");
-    assert!(!dir.file("dropped.log.1").exists());
+    assert!(!dir.file("unlimited.log.1").exists());
 }
 
 #[test]

@@ -246,13 +246,17 @@ impl DroppedLog {
             ));
         }
         file.set_permissions(Permissions::from_mode(0o600))?;
+        self.install_writer(writer, file, &metadata);
+        Ok(metadata.len())
+    }
+
+    fn install_writer(&self, writer: &mut DroppedWriter, file: File, metadata: &fs::Metadata) {
         *writer = DroppedWriter::File(BufWriter::new(file));
         *self
             .identity
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             Some((metadata.dev(), metadata.ino()));
-        Ok(metadata.len())
     }
 
     /// Rotate the dropped-event log: shift backups (or truncate when no
@@ -319,12 +323,7 @@ impl DroppedLog {
                 return Err(error);
             }
         };
-        *writer = DroppedWriter::File(BufWriter::new(file));
-        *self
-            .identity
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some((metadata.dev(), metadata.ino()));
+        self.install_writer(writer, file, &metadata);
         sync_parent(path);
         Ok(())
     }

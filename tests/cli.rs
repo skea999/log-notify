@@ -443,51 +443,40 @@ urgency = "critical"
 }
 
 #[test]
-fn xdg_config_home_user_config_overrides_default_lookup() {
-    let dir = TestDir::new("cli");
-    let xdg = dir.file("xdg");
-    write_user_config(&dir, &xdg, "from-xdg");
-    let log = dir.file("app.log");
+fn user_config_overrides_default_lookup_from_xdg_and_home() {
+    for use_xdg in [true, false] {
+        let dir = TestDir::new("cli");
+        let home = dir.file("home");
+        let xdg = dir.file("xdg");
+        let base = if use_xdg {
+            xdg.clone()
+        } else {
+            home.join(".config")
+        };
+        let marker = if use_xdg { "from-xdg" } else { "from-home" };
+        write_user_config(&dir, &base, marker);
+        let log = dir.file("app.log");
 
-    let child = Command::new(env!("CARGO_BIN_EXE_log-notify"))
-        .args(["--dry-run", "--once"])
-        .env("XDG_CONFIG_HOME", &xdg)
-        .env("HOME", dir.path())
-        .env("XDG_RUNTIME_DIR", dir.path())
-        .env("XDG_STATE_HOME", dir.path())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn binary");
-    thread::sleep(Duration::from_millis(750));
-    append(&log, b"FOUND\n");
-    let (status, stdout, stderr) = wait_with_timeout(child, Duration::from_secs(10));
-    assert!(status.success(), "{stderr}");
-    assert!(stdout.contains("from-xdg"), "{stdout}");
-}
-
-#[test]
-fn home_config_overrides_default_lookup_without_xdg_config_home() {
-    let dir = TestDir::new("cli");
-    let home = dir.file("home");
-    write_user_config(&dir, &home.join(".config"), "from-home");
-    let log = dir.file("app.log");
-
-    let child = Command::new(env!("CARGO_BIN_EXE_log-notify"))
-        .args(["--dry-run", "--once"])
-        .env_remove("XDG_CONFIG_HOME")
-        .env("HOME", &home)
-        .env("XDG_RUNTIME_DIR", dir.path())
-        .env("XDG_STATE_HOME", dir.path())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn binary");
-    thread::sleep(Duration::from_millis(750));
-    append(&log, b"FOUND\n");
-    let (status, stdout, stderr) = wait_with_timeout(child, Duration::from_secs(10));
-    assert!(status.success(), "{stderr}");
-    assert!(stdout.contains("from-home"), "{stdout}");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_log-notify"));
+        command
+            .args(["--dry-run", "--once"])
+            .env("HOME", if use_xdg { dir.path() } else { &home })
+            .env("XDG_RUNTIME_DIR", dir.path())
+            .env("XDG_STATE_HOME", dir.path())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if use_xdg {
+            command.env("XDG_CONFIG_HOME", &xdg);
+        } else {
+            command.env_remove("XDG_CONFIG_HOME");
+        }
+        let child = command.spawn().expect("spawn binary");
+        thread::sleep(Duration::from_millis(750));
+        append(&log, b"FOUND\n");
+        let (status, stdout, stderr) = wait_with_timeout(child, Duration::from_secs(10));
+        assert!(status.success(), "{stderr}");
+        assert!(stdout.contains(marker), "{stdout}");
+    }
 }
 
 #[test]
