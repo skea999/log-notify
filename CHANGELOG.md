@@ -22,6 +22,12 @@ All notable changes to this project are documented in this file (Keep a Changelo
   Config validation bounds the new keys; shipped `config/log-notify.toml`
   carries the defaults explicitly.
 
+### Security
+
+- **zbus 6.9.0 → 6.12.0** (`cargo update -p zbus`): fixes RUSTSEC-2026-0740
+  (oversized/invalid D-Bus messages can exhaust memory or drop the bus
+  connection) and RUSTSEC-2026-0752 (object-tree deadlock on property lookup).
+
 ## [0.2.13] — 2026-12-21
 
 ### Fixed
